@@ -1,4 +1,4 @@
-//! Whether a text holds more than one statement. Where ddb-rs puts the user's
+//! Whether a text holds more than one statement. Where dbrs puts the user's
 //! SQL inside its own, as a condition or behind `EXPLAIN`, a second statement
 //! would run without being what was asked for.
 

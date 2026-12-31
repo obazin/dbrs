@@ -4,7 +4,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ddb_rs::application::{Application, Focus, Settings};
+use dbrs::application::{Application, Focus, Settings};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -94,7 +94,7 @@ pub fn screen(application: &mut Application) -> String {
 pub fn screen_of(application: &mut Application, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
-        .draw(|frame| ddb_rs::ui::render(frame, application))
+        .draw(|frame| dbrs::ui::render(frame, application))
         .unwrap();
     let buffer = terminal.backend().buffer();
     (0..buffer.area.height)

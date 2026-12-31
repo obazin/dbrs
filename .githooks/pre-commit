@@ -8,8 +8,8 @@
 
 # The tools come from the dev shell. A commit made outside it (an editor, a
 # git client) re-runs this hook inside it through direnv.
-if ! command -v cargo >/dev/null 2>&1 && [ -z "${DDB_RS_HOOK_IN_SHELL:-}" ] && command -v direnv >/dev/null 2>&1; then
-    DDB_RS_HOOK_IN_SHELL=1 exec direnv exec "$(git rev-parse --show-toplevel)" "$0" "$@"
+if ! command -v cargo >/dev/null 2>&1 && [ -z "${DBRS_HOOK_IN_SHELL:-}" ] && command -v direnv >/dev/null 2>&1; then
+    DBRS_HOOK_IN_SHELL=1 exec direnv exec "$(git rev-parse --show-toplevel)" "$0" "$@"
 fi
 
 staged=$(git diff --cached --name-only --diff-filter=ACMR)

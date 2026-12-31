@@ -1,4 +1,4 @@
-//! The duckdb CLI as ddb-rs runs it: the catalog it reads, the read-only and
+//! The duckdb CLI as dbrs runs it: the catalog it reads, the read-only and
 //! no-file-access guarantees, the row limit and cancellation.
 
 mod support;
@@ -6,13 +6,13 @@ mod support;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ddb_rs::core::catalog::{RelationKind, RelationName, RowEstimate, Startup};
-use ddb_rs::core::cli::{DatabaseCli, QueryError};
-use ddb_rs::core::engine::Engine;
-use ddb_rs::core::query_output::Cell;
-use ddb_rs::core::runner::{Runner, Slot};
-use ddb_rs::core::sql::browse::{Browse, Condition, Operator, Sort, SortDirection};
-use ddb_rs::duckdb::Duckdb;
+use dbrs::core::catalog::{RelationKind, RelationName, RowEstimate, Startup};
+use dbrs::core::cli::{DatabaseCli, QueryError};
+use dbrs::core::engine::Engine;
+use dbrs::core::query_output::Cell;
+use dbrs::core::runner::{Runner, Slot};
+use dbrs::core::sql::browse::{Browse, Condition, Operator, Sort, SortDirection};
+use dbrs::duckdb::Duckdb;
 use support::fixture;
 
 fn cli(fixture: &support::Fixture) -> DatabaseCli {
@@ -417,7 +417,7 @@ fn a_json_column_with_a_trailing_comma_does_not_fail_its_result() {
 }
 
 #[test]
-fn a_row_longer_than_ddb_rs_reads_fails_its_result() {
+fn a_row_longer_than_dbrs_reads_fails_its_result() {
     let fixture = fixture();
     let result = cli(&fixture).run("SELECT repeat('a', 17 * 1024 * 1024) AS t", usize::MAX);
     match result {
@@ -473,7 +473,7 @@ fn a_json_column_holding_newlines_does_not_fail_its_result() {
 fn a_row_of_exactly_the_longest_length_reads_and_one_byte_more_does_not() {
     let fixture = fixture();
     // `{"t":"…"}`: the row's own text, without the `[` and `]` around it.
-    let longest = ddb_rs::core::query_output::MAX_ROW_BYTES - "{\"t\":\"\"}".len();
+    let longest = dbrs::core::query_output::MAX_ROW_BYTES - "{\"t\":\"\"}".len();
     let statement = |length: usize| format!("SELECT repeat('a', {length}) AS t");
     let output = cli(&fixture).run(&statement(longest), usize::MAX);
     assert!(

@@ -1,4 +1,4 @@
-//! ddb-rs: a read-only DuckDB and SQLite explorer for the terminal.
+//! dbrs: a read-only DuckDB and SQLite explorer for the terminal.
 //!
 //! It links no database library. Every query is a run of the database's own
 //! CLI on the opened file, read-only and without file system access. [`core`]

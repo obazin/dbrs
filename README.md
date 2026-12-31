@@ -1,17 +1,17 @@
-# ddb-rs
+# dbrs
 
 A read-only DuckDB and SQLite explorer for the terminal. Open a database file and browse its schemas, tables and views: page through the rows, sort and filter them, follow foreign keys, read the structure, summarize or chart a table, explain a query, or run your own SQL. The layout and many of the keys come from [PostuiSQL](https://github.com/Kittease/PostuiSQL), a PostgreSQL client.
 
 ```sh
-ddb-rs path/to/file.duckdb
-ddb-rs path/to/file.sqlite
+dbrs path/to/file.duckdb
+dbrs path/to/file.sqlite
 ```
 
 The file's first bytes say which database it is, whatever its name. Both have the same views and the same keys.
 
 ## How it works
 
-ddb-rs links no database library and calls no foreign code. Every query is one run of the database's own CLI, `duckdb` or `sqlite3`, in its own process: moving to another table, or pressing `esc`, kills the query that is no longer wanted. The interface never waits on the database.
+dbrs links no database library and calls no foreign code. Every query is one run of the database's own CLI, `duckdb` or `sqlite3`, in its own process: moving to another table, or pressing `esc`, kills the query that is no longer wanted. The interface never waits on the database.
 
 A result is read a row at a time and only up to the row limit, and no row is read past 16 MiB as the CLI prints it, so what a result holds is bounded by the row limit times 16 MiB whatever the file holds. A longer row fails its query with a message saying so. Of the database's error message, the first 64 KiB show.
 
@@ -27,7 +27,7 @@ duckdb -readonly -safe -no-init -json <file> -c <sql>
 
 A run starts in about ten milliseconds, even on a file of several gigabytes.
 
-DuckDB lets several read-only processes share a file, but not a file another process holds open for writing: ddb-rs then stops at start with DuckDB's message, which names the process holding the lock.
+DuckDB lets several read-only processes share a file, but not a file another process holds open for writing: dbrs then stops at start with DuckDB's message, which names the process holding the lock.
 
 ### SQLite
 
@@ -40,7 +40,7 @@ sqlite3 -readonly -safe -init /dev/null -batch -bail -json -cmd '.timeout 5000' 
 - `query_only` refuses every write, to temporary tables too.
 - `-init /dev/null` skips `~/.sqliterc`, which could change the output format, and `.timeout` waits up to five seconds for another process to finish writing.
 
-Safe mode lets two tables through that reach other files, `fsdir` and `zipfile`. ddb-rs runs no statement that names them, nor one that names what could get around the check (`sha1_query`, `sha3_query`, `query_only`, `writable_schema`) or holds a variable (`$a`, `@a`, `:a`), which would have no value. This goes for a column of that name too: its table still opens, but sorting or filtering by it is refused. A file that holds a virtual table defined with `fsdir` or `zipfile` is not opened, since reading that table can read another file.
+Safe mode lets two tables through that reach other files, `fsdir` and `zipfile`. dbrs runs no statement that names them, nor one that names what could get around the check (`sha1_query`, `sha3_query`, `query_only`, `writable_schema`) or holds a variable (`$a`, `@a`, `:a`), which would have no value. This goes for a column of that name too: its table still opens, but sorting or filtering by it is refused. A file that holds a virtual table defined with `fsdir` or `zipfile` is not opened, since reading that table can read another file.
 
 Beside a database in WAL mode, SQLite itself may leave its `-shm` and `-wal` files, and it cannot open one without them in a folder it cannot write to. The database file does not change.
 
@@ -56,7 +56,7 @@ What SQLite does differently shows:
 Four numbered panels, then a status line (the mode, the file, what is open, how the last query went) and a line with the most useful keys. It needs a terminal of at least 60x16.
 
 - **1 Schema**: the tables (`▦`) and views (`◫`) grouped by schema, each with an estimate of its rows. `/` filters them by name.
-- **2 History**: the statements run in this session, and the text you left in the SQL panel without running it. It is not kept once ddb-rs quits.
+- **2 History**: the statements run in this session, and the text you left in the SQL panel without running it. It is not kept once dbrs quits.
 - **3 SQL**: the statement whose rows show. Opening a table writes its `SELECT` here, and sorting or filtering rewrites it, so what you read is always what ran. Edit it with vim's keys and `⏎` to run your own; a filter or a sort then applies on top of your query.
 - **4 Results**, with six tabs:
   - **Results**: the rows, with the filters and sorts above them. A table's rows are read 200 at a time as you scroll; a query of your own stops at `--row-limit` rows.
@@ -154,8 +154,8 @@ Copying goes through the terminal (OSC 52), which may have to allow it, and stop
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--duckdb <path>` | `duckdb` on the `PATH` (or `$DDB_DUCKDB`) | the CLI to run for a DuckDB file |
-| `--sqlite <path>` | `sqlite3` on the `PATH` (or `$DDB_SQLITE`) | the CLI to run for a SQLite file |
+| `--duckdb <path>` | `duckdb` on the `PATH` (or `$DBRS_DUCKDB`) | the CLI to run for a DuckDB file |
+| `--sqlite <path>` | `sqlite3` on the `PATH` (or `$DBRS_SQLITE`) | the CLI to run for a SQLite file |
 | `--row-limit <rows>` | 1000 | rows kept of the result of a query you write |
 | `--page-size <rows>` | 200 | rows of a table or view read at a time |
 

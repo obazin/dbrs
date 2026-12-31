@@ -1,13 +1,13 @@
-//! The sqlite3 CLI as ddb-rs runs it: the catalog it reads, the read-only and
+//! The sqlite3 CLI as dbrs runs it: the catalog it reads, the read-only and
 //! no-file-access guarantees, and the values SQLite writes in its own way.
 
 mod support;
 
-use ddb_rs::core::catalog::{Relation, RelationKind, RelationName, RowEstimate, Startup};
-use ddb_rs::core::engine::Engine;
-use ddb_rs::core::query_output::{Blob, Cell};
-use ddb_rs::core::sql::browse::{Browse, Condition};
-use ddb_rs::sqlite::{Sqlite, is_sqlite_file};
+use dbrs::core::catalog::{Relation, RelationKind, RelationName, RowEstimate, Startup};
+use dbrs::core::engine::Engine;
+use dbrs::core::query_output::{Blob, Cell};
+use dbrs::core::sql::browse::{Browse, Condition};
+use dbrs::sqlite::{Sqlite, is_sqlite_file};
 use support::{Fixture, empty_sqlite_fixture, fixture, sqlite_fixture};
 
 fn startup(fixture: &Fixture) -> Startup {

@@ -171,7 +171,7 @@ class Check:
 
 
 ledger: list[LedgerEntry] = []
-scratch = Path(tempfile.mkdtemp(prefix="ddb-rs-audit-"))
+scratch = Path(tempfile.mkdtemp(prefix="dbrs-audit-"))
 
 
 def run(command: str, environment: dict[str, str] | None = None) -> CommandResult:
@@ -568,7 +568,7 @@ def panic_sites() -> list[str]:
 
 
 def options_against_readme() -> Check:
-    """The options `ddb-rs --help` lists against the README's options table."""
+    """The options `dbrs --help` lists against the README's options table."""
 
     def summarise(result: CommandResult) -> Check:
         if result.code != 0:
@@ -917,7 +917,7 @@ def audit(date: str, skip_advisories: bool) -> None:
         ]
 
     report = [
-        "# ddb-rs — deterministic audit",
+        "# dbrs — deterministic audit",
         "",
         f"**Date:** {date} · **Commit:** `{commit}` on `{branch}`{tree_state}",
         "",
@@ -1039,7 +1039,7 @@ def audit(date: str, skip_advisories: bool) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="The deterministic audit of ddb-rs (docs/audit.md).")
+    parser = argparse.ArgumentParser(description="The deterministic audit of dbrs (docs/audit.md).")
     parser.add_argument("--date", default=datetime.date.today().isoformat(), help="the report's date, YYYY-MM-DD")
     parser.add_argument("--skip-advisories", action="store_true", help="leave out cargo audit (it needs the network)")
     parser.add_argument("--rules-only", action="store_true", help="run the rule checks alone; exit 1 on a violation")

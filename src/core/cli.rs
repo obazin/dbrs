@@ -1,6 +1,6 @@
 //! Runs SQL through a database's CLI, one process per query.
 //!
-//! ddb-rs links no database library. The [`Engine`] gives the arguments that
+//! dbrs links no database library. The [`Engine`] gives the arguments that
 //! open the file read-only and turn file system access off; this module is the
 //! only one that starts a process.
 //!
@@ -31,7 +31,7 @@ pub enum QueryError {
     Cancelled,
     /// The database refused or failed the query: its message, as the CLI printed it.
     Database(String),
-    /// The CLI printed something ddb-rs cannot read.
+    /// The CLI printed something dbrs cannot read.
     Output(String),
 }
 
@@ -174,10 +174,10 @@ impl DatabaseCli {
     }
 }
 
-/// The most of the CLI's error message ddb-rs keeps.
+/// The most of the CLI's error message dbrs keeps.
 const MAX_MESSAGE_BYTES: usize = 64 << 10;
 
-/// The longest line of output ddb-rs reads: a row of [`MAX_ROW_BYTES`] and
+/// The longest line of output dbrs reads: a row of [`MAX_ROW_BYTES`] and
 /// what frames it on its line, a `[` before it, a `,` or `]` and a `\r`
 /// after it, so that the parser's count of the row alone decides.
 const MAX_LINE_BYTES: usize = MAX_ROW_BYTES + 3;

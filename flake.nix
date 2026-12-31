@@ -1,5 +1,5 @@
 {
-  description = "ddb-rs — a read-only DuckDB and SQLite explorer for the terminal, driving their CLIs";
+  description = "dbrs — a read-only DuckDB and SQLite explorer for the terminal, driving their CLIs";
 
   # The toolchain pin lives in rust-projects, not here. Do not add a
   # rust-toolchain.toml: the dev shell materializes the shared one at the
@@ -30,10 +30,10 @@
         llvmBin = "${llvmTools}/lib/rustlib/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/bin";
 
         project = lib.mkRustProject {
-          name = "ddb-rs";
+          name = "dbrs";
           src = ./.;
 
-          # ddb-rs links no database library: every query is a run of the
+          # dbrs links no database library: every query is a run of the
           # duckdb or the sqlite3 CLI. The dev shell carries both for running the explorer and
           # its tests, and the build for the integration tests.
           #
@@ -70,21 +70,21 @@
           meta = {
             description = "Browse the tables, schema and data of a DuckDB or SQLite file, read-only, in the terminal";
             license = pkgs.lib.licenses.mit;
-            mainProgram = "ddb-rs";
+            mainProgram = "dbrs";
           };
         };
         unwrapped = project.packages.default;
 
-        # The package finds the same CLIs on its PATH, so an installed ddb-rs
+        # The package finds the same CLIs on its PATH, so an installed dbrs
         # works without any of its own (`--duckdb` and `--sqlite` still pick
         # others).
         # Wrapped apart from the build, which the clippy check reuses.
         wrapped = pkgs.symlinkJoin {
-          name = "ddb-rs-${unwrapped.version}";
+          name = "dbrs-${unwrapped.version}";
           paths = [ unwrapped ];
           nativeBuildInputs = [ pkgs.makeWrapper ];
           postBuild = ''
-            wrapProgram $out/bin/ddb-rs --prefix PATH : ${
+            wrapProgram $out/bin/dbrs --prefix PATH : ${
               pkgs.lib.makeBinPath [
                 pkgs.duckdb
                 pkgs.sqlite

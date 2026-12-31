@@ -90,7 +90,7 @@ pub fn read_startup(output: &QueryOutput) -> Result<Startup, String> {
         if text("sql").is_some_and(uses_file_system) {
             let name = text("name").unwrap_or_default();
             return Err(format!(
-                "the table {name} of this file reads another file: ddb-rs does not open it"
+                "the table {name} of this file reads another file: dbrs does not open it"
             ));
         }
     }

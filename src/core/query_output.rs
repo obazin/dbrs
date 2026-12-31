@@ -134,7 +134,7 @@ pub enum Flow {
     Complete,
 }
 
-/// The longest row ddb-rs reads, as the CLI prints it, over one line or
+/// The longest row dbrs reads, as the CLI prints it, over one line or
 /// several: past it the query fails rather than hold the row in memory.
 pub const MAX_ROW_BYTES: usize = 16 << 20;
 
@@ -609,7 +609,7 @@ impl<'de> Deserialize<'de> for RowPairs {
 /// The message of a query whose row is longer than [`MAX_ROW_BYTES`].
 pub fn row_too_long() -> String {
     format!(
-        "a row of the result is longer than the {} MiB ddb-rs reads: select fewer or shorter columns",
+        "a row of the result is longer than the {} MiB dbrs reads: select fewer or shorter columns",
         MAX_ROW_BYTES >> 20
     )
 }
@@ -838,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn a_row_over_lines_longer_than_ddb_rs_reads_is_an_error() {
+    fn a_row_over_lines_longer_than_dbrs_reads_is_an_error() {
         let mut parser = OutputParser::new(Notation::PLAIN, usize::MAX);
         parser.feed_line("[{\"j\":[").unwrap();
         let piece = format!("\"{}\",", "a".repeat(1 << 20));

@@ -3,14 +3,14 @@
 
 mod support;
 
-use ddb_rs::application::{Focus, Loadable, Popup, Tab};
+use dbrs::application::{Focus, Loadable, Popup, Tab};
 use ratatui::crossterm::event::KeyCode;
 use support::explorer::*;
 use support::sqlite_fixture;
 
-fn cell(application: &ddb_rs::application::Application, row: usize, column: usize) -> String {
+fn cell(application: &dbrs::application::Application, row: usize, column: usize) -> String {
     let grid = application.results.grid.as_ref().unwrap();
-    ddb_rs::format::cell_line(&grid.rows[row][column])
+    dbrs::format::cell_line(&grid.rows[row][column])
 }
 
 // ── The schema and the rows ─────────────────────────────────────────────

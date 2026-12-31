@@ -3,7 +3,7 @@
 
 mod support;
 
-use ddb_rs::application::{Application, EditorMode, Focus, Loadable, Outcome, Popup, Tab};
+use dbrs::application::{Application, EditorMode, Focus, Loadable, Outcome, Popup, Tab};
 use ratatui::crossterm::event::KeyCode;
 use support::explorer::*;
 use support::fixture;

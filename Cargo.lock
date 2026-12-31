@@ -350,7 +350,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ddb-rs"
+name = "dbrs"
 version = "0.1.0"
 dependencies = [
  "anyhow",

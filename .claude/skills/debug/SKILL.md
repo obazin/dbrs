@@ -14,7 +14,7 @@ Never change code to see whether the problem goes away. Each step below produces
 
 - Make the bug happen on demand, and write down the exact steps, input and environment: the database (its schema, the relation's names and values), the keys pressed, the terminal size, the duckdb CLI's version (`duckdb -version`).
 - Prefer the smallest reproduction that runs alone, in this order: a unit test in the module concerned; a test in `tests/` on the fixture of `tests/support/mod.rs`, extended with the case (`tests/explorer.rs` drives keys and renders the screen offscreen); the explorer by hand, `cargo run -- <file.duckdb>`, on a database written for the case with `duckdb <file> -c '<sql>'`.
-- What the CLI itself answers settles many questions: run the statement ddb-rs sends with the same flags, `duckdb -readonly -safe -no-init -json <file> -c '<sql>'`.
+- What the CLI itself answers settles many questions: run the statement dbrs sends with the same flags, `duckdb -readonly -safe -no-init -json <file> -c '<sql>'`.
 - A bug that cannot be reproduced is not fixed: report what was tried and what would be needed.
 
 ## 2. Gather evidence

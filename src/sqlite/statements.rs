@@ -16,10 +16,10 @@ const REFUSED_NAMES: [(&str, &str); 4] = [
 
 const REACHES_FILES: &str = "SQLite's safe mode lets it reach other files";
 const KEEPS_READ_ONLY: &str = "it could lift what keeps the run read-only";
-const RUNS_A_TEXT: &str = "it runs SQL that ddb-rs cannot check";
+const RUNS_A_TEXT: &str = "it runs SQL that dbrs cannot check";
 
 /// Whether anything but spaces, comments and `;` follows a `;` of `sql`.
-/// Where ddb-rs puts the user's SQL inside its own, a second statement would
+/// Where dbrs puts the user's SQL inside its own, a second statement would
 /// run without being what was asked for.
 pub fn holds_several_statements(sql: &str) -> bool {
     let mut ended = false;
@@ -47,7 +47,7 @@ pub fn refusal(sql: &str) -> Option<String> {
             .chain(REFUSED_NAMES)
             .find(|(refused, _)| refused.eq_ignore_ascii_case(name))
             .map(|(refused, reason)| {
-                format!("ddb-rs runs no statement that names {refused}: {reason}")
+                format!("dbrs runs no statement that names {refused}: {reason}")
             }),
         Piece::Variable => {
             Some("a variable ($a, @a, :a) has no value here: write the value itself".to_string())

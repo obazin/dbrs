@@ -1,6 +1,6 @@
 # The read-only boundary
 
-ddb-rs never changes the file it opens. That holds because it links no database library and every query is one run of the database's own CLI, which `src/core/cli.rs` starts with the arguments its engine gives: `-readonly -safe -no-init -json` for duckdb (`src/duckdb/mod.rs`) (README.md, "How it works").
+dbrs never changes the file it opens. That holds because it links no database library and every query is one run of the database's own CLI, which `src/core/cli.rs` starts with the arguments its engine gives: `-readonly -safe -no-init -json` for duckdb (`src/duckdb/mod.rs`) (README.md, "How it works").
 
 ## Mandatory
 

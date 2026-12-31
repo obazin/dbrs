@@ -1,6 +1,6 @@
 //! A DuckDB file and a SQLite file to explore, written by the CLIs on the PATH
 //! (the dev shell's, or those the Nix build provides), or by those
-//! `DDB_DUCKDB` and `DDB_SQLITE` name.
+//! `DBRS_DUCKDB` and `DBRS_SQLITE` name.
 
 // Each test crate compiles this module apart and uses part of it.
 #![allow(dead_code)]
@@ -12,10 +12,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use ddb_rs::core::cli::DatabaseCli;
-use ddb_rs::core::engine::Engine;
-use ddb_rs::duckdb::Duckdb;
-use ddb_rs::sqlite::Sqlite;
+use dbrs::core::cli::DatabaseCli;
+use dbrs::core::engine::Engine;
+use dbrs::duckdb::Duckdb;
+use dbrs::sqlite::Sqlite;
 use tempfile::TempDir;
 
 /// A temporary folder holding a database, removed on drop.
@@ -57,7 +57,7 @@ impl Fixture {
             .arg(self.path())
             .args(arguments)
             .output()
-            .expect("the CLI runs: enter the dev shell, or set DDB_DUCKDB and DDB_SQLITE");
+            .expect("the CLI runs: enter the dev shell, or set DBRS_DUCKDB and DBRS_SQLITE");
         let message = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success(),
@@ -68,8 +68,8 @@ impl Fixture {
 
 fn executable(engine: &dyn Engine) -> PathBuf {
     let variable = match engine.program() {
-        "duckdb" => "DDB_DUCKDB",
-        _ => "DDB_SQLITE",
+        "duckdb" => "DBRS_DUCKDB",
+        _ => "DBRS_SQLITE",
     };
     std::env::var_os(variable).map_or_else(|| PathBuf::from(engine.program()), PathBuf::from)
 }

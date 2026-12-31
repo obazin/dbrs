@@ -75,7 +75,7 @@ pub fn render(frame: &mut Frame, application: &mut Application) {
 
 fn render_too_small(frame: &mut Frame, screen: Rect) {
     let text = format!(
-        "ddb-rs needs a terminal of at least {}x{}; this one is {}x{}",
+        "dbrs needs a terminal of at least {}x{}; this one is {}x{}",
         layout::MINIMUM_WIDTH,
         layout::MINIMUM_HEIGHT,
         screen.width,

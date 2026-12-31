@@ -1,13 +1,13 @@
 [package]
-name = "ddb-rs"
+name = "dbrs"
 description = "A read-only DuckDB and SQLite explorer for the terminal, driving their CLIs"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/obazin/ddb-rs"
+repository = "https://github.com/obazin/dbrs"
 
 [[bin]]
-name = "ddb-rs"
+name = "dbrs"
 path = "src/main.rs"
 # The binary would collide with the library in cargo doc output.
 doc = false
@@ -26,7 +26,7 @@ serde = "1.0.229"
 serde_json = { version = "1.0.157", features = ["preserve_order", "arbitrary_precision"] }
 unicode-width = "0.2.3"
 
-# ddb-rs calls no foreign code (README.md, "How it works"): the compiler holds it to that.
+# dbrs calls no foreign code (README.md, "How it works"): the compiler holds it to that.
 [lints.rust]
 unsafe_code = "forbid"
 

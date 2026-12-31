@@ -1,4 +1,4 @@
-# Recipes for ddb-rs. Run them inside the dev shell (direnv / nix develop):
+# Recipes for dbrs. Run them inside the dev shell (direnv / nix develop):
 # it carries the pinned toolchain, the duckdb and sqlite3 CLIs the tests
 # run, and the audit's tools. `just --list` lists them.
 

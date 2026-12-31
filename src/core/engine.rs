@@ -1,6 +1,6 @@
 //! What sets a database engine apart: how its CLI is run without being able to
 //! write, the statements that read its catalog, a page of rows, a summary or a
-//! plan, and how its SQL differs. The rest of ddb-rs only knows this trait.
+//! plan, and how its SQL differs. The rest of dbrs only knows this trait.
 
 use std::ffi::OsString;
 use std::fmt::Debug;
@@ -19,7 +19,7 @@ pub trait Engine: Debug + Send + Sync {
     /// Its CLI, as a shell finds it.
     fn program(&self) -> &'static str;
 
-    /// The option of ddb-rs that names another CLI.
+    /// The option of dbrs that names another CLI.
     fn option(&self) -> &'static str;
 
     // ── Running the CLI ─────────────────────────────────────────────────

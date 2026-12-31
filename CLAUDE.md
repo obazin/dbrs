@@ -1,4 +1,4 @@
-# ddb-rs
+# dbrs
 
 A read-only DuckDB explorer for the terminal: a single Rust crate, a ratatui interface over the `duckdb` CLI, which it runs once per query with the file open read-only and without file system access. It links no database library. README.md describes what a user meets.
 

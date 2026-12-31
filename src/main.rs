@@ -1,4 +1,4 @@
-//! `ddb-rs <file>`: opens the explorer on a DuckDB or SQLite file.
+//! `dbrs <file>`: opens the explorer on a DuckDB or SQLite file.
 
 use std::io;
 use std::path::PathBuf;
@@ -9,18 +9,18 @@ use anyhow::{Context, bail};
 use clap::Parser;
 use crossterm::clipboard::CopyToClipboard;
 use crossterm::execute;
-use ddb_rs::application::{Application, Settings};
-use ddb_rs::core::cli::DatabaseCli;
-use ddb_rs::core::engine::Engine;
-use ddb_rs::duckdb::Duckdb;
-use ddb_rs::sqlite::{Sqlite, is_sqlite_file};
+use dbrs::application::{Application, Settings};
+use dbrs::core::cli::DatabaseCli;
+use dbrs::core::engine::Engine;
+use dbrs::duckdb::Duckdb;
+use dbrs::sqlite::{Sqlite, is_sqlite_file};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 
 /// Browse the tables, schema and data of a DuckDB or SQLite file, read-only.
 ///
 /// Every query runs through the duckdb or the sqlite3 CLI with the file open read-only and
-/// file system access turned off: nothing ddb-rs does can change the file.
+/// file system access turned off: nothing dbrs does can change the file.
 #[derive(Debug, Parser)]
 #[command(version)]
 struct Arguments {
@@ -28,11 +28,11 @@ struct Arguments {
     database: PathBuf,
 
     /// The duckdb CLI to run, for a DuckDB file.
-    #[arg(long, env = "DDB_DUCKDB", default_value = "duckdb")]
+    #[arg(long, env = "DBRS_DUCKDB", default_value = "duckdb")]
     duckdb: PathBuf,
 
     /// The sqlite3 CLI to run, for a SQLite file.
-    #[arg(long, env = "DDB_SQLITE", default_value = "sqlite3")]
+    #[arg(long, env = "DBRS_SQLITE", default_value = "sqlite3")]
     sqlite: PathBuf,
 
     /// Rows kept of the result of a query you write.
@@ -48,7 +48,7 @@ fn main() -> ExitCode {
     match run(Arguments::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("ddb-rs: {error:#}");
+            eprintln!("dbrs: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -91,7 +91,7 @@ fn run(arguments: Arguments) -> anyhow::Result<()> {
 
 fn event_loop(terminal: &mut DefaultTerminal, application: &mut Application) -> anyhow::Result<()> {
     while !application.should_quit {
-        terminal.draw(|frame| ddb_rs::ui::render(frame, application))?;
+        terminal.draw(|frame| dbrs::ui::render(frame, application))?;
         if event::poll(Duration::from_millis(50))?
             && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press

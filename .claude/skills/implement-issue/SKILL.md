@@ -1,6 +1,6 @@
 ---
 name: implement-issue
-description: Branch from main for a GitHub issue, plan it, implement it with atomic tested commits following every ddb-rs rule, review the branch in up to three passes, then run every gate.
+description: Branch from main for a GitHub issue, plan it, implement it with atomic tested commits following every dbrs rule, review the branch in up to three passes, then run every gate.
 argument-hint: '#<issue-number>'
 disable-model-invocation: true
 ---
