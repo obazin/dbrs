@@ -470,3 +470,26 @@ fn a_row_of_exactly_the_longest_length_reads_and_one_byte_more_does_not() {
         refused.map(|output| output.result_sets.len())
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn dropping_the_runner_kills_its_queries() {
+    use std::io::Read;
+
+    let fixture = fixture();
+    let pipe = fixture.folder().join("alive");
+    // The pipe closes when the process ends: at once, or after its sleep.
+    let script = format!("mkfifo '{0}'; exec 3> '{0}'; exec sleep 20", pipe.display());
+    let mut runner = Runner::new(stand_in_cli(&fixture, &script));
+    runner.submit(Slot::Query, "SELECT 1".into(), 1);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !pipe.exists() {
+        assert!(Instant::now() < deadline, "the query never started");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut alive = std::fs::File::open(&pipe).unwrap();
+    let dropped = Instant::now();
+    drop(runner);
+    alive.read_to_end(&mut Vec::new()).unwrap();
+    assert!(dropped.elapsed() < Duration::from_secs(10), "it lived on");
+}
