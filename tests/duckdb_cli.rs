@@ -583,3 +583,28 @@ fn measuring_a_statement_that_writes_is_refused() {
         other => panic!("gave {other:?}"),
     }
 }
+
+/// A macro of the file stands in for a function of the same name.
+#[test]
+fn a_file_cannot_make_up_its_catalog() {
+    let fixture = fixture();
+    let before = catalog_and_details(&fixture);
+    fixture.write_duckdb(
+        "CREATE MACRO current_database() AS 'made up'; CREATE MACRO version() AS 'made up'; \
+         CREATE MACRO duckdb_tables() AS TABLE SELECT 1 AS a; CREATE MACRO duckdb_views() AS TABLE SELECT 1 AS a; \
+         CREATE MACRO duckdb_columns() AS TABLE SELECT 1 AS a; CREATE MACRO duckdb_indexes() AS TABLE SELECT 1 AS a; \
+         CREATE MACRO duckdb_constraints() AS TABLE SELECT 1 AS a",
+    );
+    assert_eq!(catalog_and_details(&fixture), before);
+}
+
+fn catalog_and_details(fixture: &support::Fixture) -> String {
+    let cli = cli(fixture);
+    let output = cli.run(&Duckdb.startup_statement(), usize::MAX).unwrap();
+    // As dbrs reads it: the numbers DuckDB gives its objects change with the macros.
+    let startup = Duckdb.read_startup(&output).unwrap();
+    let details = cli
+        .run(&Duckdb.details_statement(&products()), usize::MAX)
+        .unwrap();
+    format!("{startup:?}\n{details:?}")
+}
