@@ -139,6 +139,11 @@ fn open(cli: DatabaseCli, stop: &AtomicBool) -> anyhow::Result<(DatabaseCli, Sta
         }
         Ok(result)
     };
+    let checked = cli.check_version();
+    if stop.load(Ordering::SeqCst) {
+        bail!(STOPPED);
+    }
+    checked?;
     let (cli, output) = if is_encrypted(cli.database())? {
         let mut attempt = 1;
         loop {

@@ -25,6 +25,17 @@ pub trait Engine: Debug + Send + Sync {
 
     // ── Running the CLI ─────────────────────────────────────────────────
 
+    /// The CLI's arguments to print its version and open no file; `None` from
+    /// an engine that takes any version.
+    fn version_arguments(&self) -> Option<Vec<OsString>> {
+        None
+    }
+
+    /// Why the CLI that `printed` its version must not be used.
+    fn check_version(&self, _printed: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     /// The CLI's arguments to run `sql` on `database` and print its rows as
     /// JSON. They open the file read-only and turn file system access off. With
     /// a password, which they never hold, the file is opened by

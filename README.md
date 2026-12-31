@@ -176,7 +176,7 @@ Copying goes through the terminal (OSC 52), which may have to allow it, and stop
 | `--row-limit <rows>` | 1000 | rows kept of the result of a query you write |
 | `--page-size <rows>` | 200 | rows of a table or view read at a time |
 
-The `duckdb` CLI must be at least as recent as the DuckDB that wrote the file, and `sqlite3` must be 3.38 or later.
+The `duckdb` CLI must be at least as recent as the DuckDB that wrote the file, and `sqlite3` must be 3.53 or later. dbrs checks the version of `sqlite3` before it opens the file, and stops on an older one: before 3.40.1, its safe mode lets a query write files, and up to 3.52 it prints some values in other ways.
 
 ## Building
 

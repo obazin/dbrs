@@ -124,6 +124,23 @@ impl DatabaseCli {
         command
     }
 
+    /// Refuses a CLI whose version the engine cannot rely on. It is asked for
+    /// its version alone, before it is given the file.
+    pub fn check_version(&self) -> Result<(), QueryError> {
+        let Some(arguments) = self.engine.version_arguments() else {
+            return Ok(());
+        };
+        let parser = OutputParser::text(self.engine.notation());
+        let output = self.finish(self.start_with(arguments, parser)?)?;
+        let printed = output
+            .last()
+            .and_then(|set| set.rows.first()?.first()?.as_text())
+            .unwrap_or_default();
+        self.engine
+            .check_version(printed)
+            .map_err(QueryError::Launch)
+    }
+
     /// Starts `sql`; the rows past `row_limit` in a result set stop the run.
     pub fn start(&self, sql: &str, row_limit: usize) -> Result<RunningQuery, QueryError> {
         self.check(sql)?;
@@ -212,7 +229,12 @@ impl DatabaseCli {
 
     /// Runs `sql` to the end on this thread.
     pub fn run(&self, sql: &str, row_limit: usize) -> Result<QueryOutput, QueryError> {
-        let query = self.start(sql, row_limit)?;
+        self.finish(self.start(sql, row_limit)?)
+    }
+
+    /// Waits for the end of `query`, which the flag of
+    /// [`DatabaseCli::stopped_by`] cancels.
+    fn finish(&self, query: RunningQuery) -> Result<QueryOutput, QueryError> {
         let Some(stop) = &self.stop else {
             return query.finish();
         };

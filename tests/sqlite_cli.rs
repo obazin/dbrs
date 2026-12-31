@@ -4,6 +4,7 @@
 mod support;
 
 use dbrs::core::catalog::{Relation, RelationKind, RelationName, RowEstimate, Startup};
+use dbrs::core::cli::DatabaseCli;
 use dbrs::core::engine::Engine;
 use dbrs::core::query_output::{Blob, Cell};
 use dbrs::core::sql::browse::{Browse, Condition};
@@ -704,4 +705,38 @@ fn a_plan_is_read_estimated_then_measured() {
             .is_err(),
         "measuring a statement that writes is refused"
     );
+}
+
+// ── The CLI's version ───────────────────────────────────────────────────
+
+/// Before 3.40.1, `-safe` lets a query write any file with `writefile`.
+#[cfg(unix)]
+#[test]
+fn a_cli_that_is_too_old_is_refused_before_it_opens_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = empty_sqlite_fixture();
+    fixture.cli().check_version().unwrap();
+    let check = |version: &str| {
+        let executable = fixture.folder().join("stand-in-sqlite3");
+        let script = format!(
+            "#!/bin/sh\n[ \"$*\" = '-batch -init /dev/null -version' ] || exit 1\necho '{version}'\n"
+        );
+        std::fs::write(&executable, script).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        DatabaseCli::new(&Sqlite, executable, fixture.path()).check_version()
+    };
+    for version in ["3.8.2", "3.40.0", "3.52.0"] {
+        let message = check(&format!("{version} 2022-11-16 12:10:08 89c459e766ea")).unwrap_err();
+        let message = message.to_string();
+        for part in [version, "3.53", "--sqlite"] {
+            assert!(message.contains(part), "{version}: {message}");
+        }
+    }
+    for version in ["3.53.0 2026-04-09", "3.100.1", "4.0.0"] {
+        check(version).unwrap();
+    }
+    for printed in ["", "3", "a shell"] {
+        assert!(check(printed).is_err(), "{printed}");
+    }
 }
