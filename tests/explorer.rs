@@ -113,7 +113,7 @@ fn the_filter_narrows_the_sidebar() {
         "main.plentiful"
     );
     press(&mut application, KeyCode::Esc);
-    assert_eq!(application.visible.len(), 3);
+    assert_eq!(application.visible.len(), 4);
 }
 
 #[test]

@@ -33,6 +33,9 @@ CREATE TABLE products(id INTEGER PRIMARY KEY, name VARCHAR NOT NULL, stock INTEG
 COMMENT ON TABLE products IS 'what the shop sells';
 INSERT INTO products SELECT range, 'product ' || range, 2000 + range % 700, CASE WHEN range % 3 = 0 THEN NULL ELSE 'tools' END FROM range(1, 451);
 CREATE INDEX products_stock ON products(stock);
+CREATE TABLE sales(id INTEGER PRIMARY KEY, product_id INTEGER REFERENCES products(id), quantity INTEGER);
+INSERT INTO sales SELECT range, 1 + range % 3, range * 10 FROM range(1, 31);
+INSERT INTO sales VALUES (31, NULL, 5);
 CREATE SCHEMA archive;
 CREATE TABLE archive.\"odd \"\"name\"\"\"(note VARCHAR, tags VARCHAR[], details STRUCT(a INTEGER, b VARCHAR));
 INSERT INTO archive.\"odd \"\"name\"\"\" VALUES ('two\nlines', ['x', 'y'], {'a': 1, 'b': 'z'});

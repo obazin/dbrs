@@ -45,14 +45,26 @@ fn the_catalog_lists_the_tables_and_views_of_every_schema() {
         .collect();
     assert_eq!(
         names,
-        ["archive.odd \"name\"", "main.products", "main.plentiful"]
+        [
+            "archive.odd \"name\"",
+            "main.products",
+            "main.sales",
+            "main.plentiful"
+        ]
     );
     let products = &startup.catalog.relations[1];
     assert_eq!(products.kind, RelationKind::Table);
     assert_eq!(products.estimated_rows, Some(450));
     assert_eq!(products.column_count, 4);
     assert_eq!(products.comment.as_deref(), Some("what the shop sells"));
-    assert_eq!(startup.catalog.relations[2].kind, RelationKind::View);
+    assert_eq!(startup.catalog.relations[3].kind, RelationKind::View);
+    let [key] = startup.catalog.foreign_keys.as_slice() else {
+        panic!("gave {:?}", startup.catalog.foreign_keys);
+    };
+    assert_eq!(key.relation.display(), "main.sales");
+    assert_eq!(key.columns, ["product_id"]);
+    assert_eq!(key.referenced.display(), "main.products");
+    assert_eq!(key.referenced_columns, ["id"]);
 }
 
 #[test]

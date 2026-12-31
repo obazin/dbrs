@@ -55,10 +55,23 @@ pub struct Relation {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Catalog {
     pub relations: Vec<Relation>,
+    pub foreign_keys: Vec<ForeignKey>,
+}
+
+/// A foreign key: `columns` of `relation` name a row of `referenced` by its
+/// `referenced_columns`, in the same order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignKey {
+    pub relation: RelationName,
+    pub columns: Vec<String>,
+    pub referenced: RelationName,
+    pub referenced_columns: Vec<String>,
 }
 
 /// What the explorer reads once, at start: the CLI's version, the database's
-/// name, and its catalog.
+/// name, and its catalog. The foreign keys are read with every column of
+/// `duckdb_constraints()`, so that a CLI too old to name the table a key
+/// references gives no foreign key rather than an error.
 pub const STARTUP_STATEMENT: &str = "\
 SELECT version() AS version, current_database() AS database_name;
 SELECT schema_name, table_name AS relation_name, 'table' AS kind, estimated_size, column_count, sql, comment
@@ -66,7 +79,10 @@ FROM duckdb_tables() WHERE database_name = current_database() AND NOT internal
 UNION ALL
 SELECT schema_name, view_name, 'view', NULL, column_count, sql, comment
 FROM duckdb_views() WHERE database_name = current_database() AND NOT internal
-ORDER BY schema_name, kind, relation_name;";
+ORDER BY schema_name, kind, relation_name;
+SELECT * FROM duckdb_constraints()
+WHERE database_name = current_database() AND constraint_type = 'FOREIGN KEY'
+ORDER BY schema_name, table_name, constraint_index;";
 
 /// The facts the explorer starts from.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,9 +94,9 @@ pub struct Startup {
 
 impl Startup {
     pub fn from_output(output: &QueryOutput) -> Result<Startup, String> {
-        let [about, relations] = output.result_sets.as_slice() else {
+        let [about, relations, foreign_keys] = output.result_sets.as_slice() else {
             return Err(format!(
-                "the catalog query gave {} results instead of 2",
+                "the catalog query gave {} results instead of 3",
                 output.result_sets.len()
             ));
         };
@@ -98,42 +114,111 @@ impl Startup {
         Ok(Startup {
             version: text("version"),
             database_name: text("database_name"),
-            catalog: Catalog::from_result_set(relations),
+            catalog: Catalog {
+                relations: relations_from(relations),
+                foreign_keys: foreign_keys_from(foreign_keys),
+            },
         })
     }
 }
 
-impl Catalog {
-    fn from_result_set(result_set: &ResultSet) -> Catalog {
-        let relations = result_set
-            .rows
+fn relations_from(result_set: &ResultSet) -> Vec<Relation> {
+    result_set
+        .rows
+        .iter()
+        .map(|row| {
+            let text = |name: &str| {
+                result_set
+                    .cell(row, name)
+                    .and_then(Cell::as_text)
+                    .map(str::to_string)
+            };
+            let number = |name: &str| result_set.cell(row, name).and_then(Cell::as_unsigned);
+            Relation {
+                name: RelationName {
+                    schema: text("schema_name").unwrap_or_default(),
+                    name: text("relation_name").unwrap_or_default(),
+                },
+                kind: if text("kind").as_deref() == Some("view") {
+                    RelationKind::View
+                } else {
+                    RelationKind::Table
+                },
+                estimated_rows: number("estimated_size"),
+                column_count: number("column_count").unwrap_or_default(),
+                definition: text("sql"),
+                comment: text("comment").filter(|comment| !comment.is_empty()),
+            }
+        })
+        .collect()
+}
+
+/// The foreign keys of `duckdb_constraints()`. DuckDB has none across
+/// schemas, so the referenced table is in the schema of the referencing one.
+fn foreign_keys_from(result_set: &ResultSet) -> Vec<ForeignKey> {
+    result_set
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let text = |name: &str| {
+                result_set
+                    .cell(row, name)
+                    .and_then(Cell::as_text)
+                    .map(str::to_string)
+            };
+            let schema = text("schema_name")?;
+            let key = ForeignKey {
+                relation: RelationName {
+                    schema: schema.clone(),
+                    name: text("table_name")?,
+                },
+                columns: names(result_set.cell(row, "constraint_column_names")),
+                referenced: RelationName {
+                    schema,
+                    name: text("referenced_table")?,
+                },
+                referenced_columns: names(result_set.cell(row, "referenced_column_names")),
+            };
+            let paired =
+                !key.columns.is_empty() && key.columns.len() == key.referenced_columns.len();
+            paired.then_some(key)
+        })
+        .collect()
+}
+
+/// The names a list of the catalog holds.
+fn names(cell: Option<&Cell>) -> Vec<String> {
+    match cell {
+        Some(Cell::Nested(serde_json::Value::Array(names))) => names
             .iter()
-            .map(|row| {
-                let text = |name: &str| {
-                    result_set
-                        .cell(row, name)
-                        .and_then(Cell::as_text)
-                        .map(str::to_string)
-                };
-                let number = |name: &str| result_set.cell(row, name).and_then(Cell::as_unsigned);
-                Relation {
-                    name: RelationName {
-                        schema: text("schema_name").unwrap_or_default(),
-                        name: text("relation_name").unwrap_or_default(),
-                    },
-                    kind: if text("kind").as_deref() == Some("view") {
-                        RelationKind::View
-                    } else {
-                        RelationKind::Table
-                    },
-                    estimated_rows: number("estimated_size"),
-                    column_count: number("column_count").unwrap_or_default(),
-                    definition: text("sql"),
-                    comment: text("comment").filter(|comment| !comment.is_empty()),
-                }
-            })
-            .collect();
-        Catalog { relations }
+            .filter_map(|name| name.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+impl Catalog {
+    /// Where the relation called `name` is among the relations.
+    pub fn position(&self, name: &RelationName) -> Option<usize> {
+        self.relations
+            .iter()
+            .position(|relation| relation.name == *name)
+    }
+
+    /// The foreign keys of `name`: the tables it references.
+    pub fn references(&self, name: &RelationName) -> Vec<&ForeignKey> {
+        self.foreign_keys
+            .iter()
+            .filter(|key| key.relation == *name)
+            .collect()
+    }
+
+    /// The foreign keys that point to `name`: the tables referencing it.
+    pub fn referenced_by(&self, name: &RelationName) -> Vec<&ForeignKey> {
+        self.foreign_keys
+            .iter()
+            .filter(|key| key.referenced == *name)
+            .collect()
     }
 
     /// The number of distinct schemas.
@@ -233,13 +318,7 @@ impl RelationDetails {
                 .map(|row| Constraint {
                     kind: text(constraints, row, "constraint_type").unwrap_or_default(),
                     text: text(constraints, row, "constraint_text").unwrap_or_default(),
-                    columns: match constraints.cell(row, "constraint_column_names") {
-                        Some(Cell::Nested(serde_json::Value::Array(names))) => names
-                            .iter()
-                            .filter_map(|name| name.as_str().map(str::to_string))
-                            .collect(),
-                        _ => Vec::new(),
-                    },
+                    columns: names(constraints.cell(row, "constraint_column_names")),
                 })
                 .collect(),
             indexes: indexes
@@ -263,8 +342,17 @@ impl RelationDetails {
 
     /// Whether `column` is part of the primary key.
     pub fn is_primary_key(&self, column: &str) -> bool {
+        self.is_constrained(column, "PRIMARY KEY")
+    }
+
+    /// Whether `column` is part of a foreign key.
+    pub fn is_foreign_key(&self, column: &str) -> bool {
+        self.is_constrained(column, "FOREIGN KEY")
+    }
+
+    fn is_constrained(&self, column: &str, kind: &str) -> bool {
         self.constraints.iter().any(|constraint| {
-            constraint.kind == "PRIMARY KEY" && constraint.columns.iter().any(|name| name == column)
+            constraint.kind == kind && constraint.columns.iter().any(|name| name == column)
         })
     }
 }
@@ -279,7 +367,9 @@ mod tests {
         let output = parse_output(
             "[{\"version\":\"v1.5.3\",\"database_name\":\"shop\"}]\n\
              [{\"schema_name\":\"main\",\"relation_name\":\"orders\",\"kind\":\"table\",\"estimated_size\":1234,\"column_count\":12,\"sql\":\"CREATE TABLE orders(id INTEGER);\",\"comment\":null},\n\
-             {\"schema_name\":\"main\",\"relation_name\":\"recent_orders\",\"kind\":\"view\",\"estimated_size\":null,\"column_count\":2,\"sql\":\"CREATE VIEW recent_orders AS SELECT 1;\",\"comment\":\"\"}]\n",
+             {\"schema_name\":\"main\",\"relation_name\":\"recent_orders\",\"kind\":\"view\",\"estimated_size\":null,\"column_count\":2,\"sql\":\"CREATE VIEW recent_orders AS SELECT 1;\",\"comment\":\"\"}]\n\
+             [{\"schema_name\":\"main\",\"table_name\":\"orders\",\"constraint_column_names\":[\"customer\"],\"referenced_table\":\"customers\",\"referenced_column_names\":[\"id\"]},\n\
+             {\"schema_name\":\"main\",\"table_name\":\"old\",\"constraint_column_names\":[\"customer\"]}]\n",
         )
         .unwrap();
         let startup = Startup::from_output(&output).unwrap();
@@ -293,6 +383,19 @@ mod tests {
         assert_eq!(relations[1].estimated_rows, None);
         assert_eq!(relations[1].comment, None);
         assert_eq!(startup.catalog.schema_count(), 1);
+        let orders = &relations[0].name;
+        let references = startup.catalog.references(orders);
+        assert_eq!(references.len(), 1);
+        assert_eq!(references[0].referenced.display(), "main.customers");
+        assert_eq!(
+            startup.catalog.referenced_by(&references[0].referenced),
+            references
+        );
+        assert_eq!(
+            startup.catalog.foreign_keys.len(),
+            1,
+            "a key without its referenced table is left out"
+        );
     }
 
     #[test]
