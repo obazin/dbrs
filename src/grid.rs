@@ -8,9 +8,9 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use crate::catalog::RelationDetails;
+use crate::core::catalog::RelationDetails;
+use crate::core::query_output::{Cell, ResultSet};
 use crate::format;
-use crate::query_output::{Cell, ResultSet};
 
 /// No column is wider than this; a wider value is cut with `…`.
 pub const MAXIMUM_COLUMN_WIDTH: usize = 40;
@@ -25,7 +25,7 @@ const MEASURED_ROWS: usize = 500;
 #[derive(Debug, Clone, PartialEq)]
 pub struct GridColumn {
     pub name: String,
-    /// The DuckDB type, when the catalog says it (a relation's rows).
+    /// The type, when the catalog says it (a relation's rows).
     pub data_type: Option<String>,
     /// The width its header and values ask for.
     pub width: usize,
@@ -101,7 +101,7 @@ impl Grid {
         for column in &mut self.columns {
             if let Some(catalog_column) = details.column(&column.name) {
                 column.data_type = Some(catalog_column.data_type.clone());
-                column.numeric = format::is_numeric_type(&catalog_column.data_type);
+                column.numeric = catalog_column.numeric;
                 column.primary_key = details.is_primary_key(&column.name);
                 column.foreign_key = details.is_foreign_key(&column.name);
                 // The type line carries `◆ ` or `→ ` before a key's type.
@@ -363,7 +363,7 @@ pub fn cell_matches(cell: &Cell, needle: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::Column;
+    use crate::core::catalog::Column;
 
     fn number(text: &str) -> Cell {
         Cell::Number(text.into())
@@ -412,6 +412,7 @@ mod tests {
                 Column {
                     name: "id".into(),
                     data_type: "INTEGER".into(),
+                    numeric: true,
                     nullable: false,
                     default: None,
                     comment: None,
@@ -419,12 +420,13 @@ mod tests {
                 Column {
                     name: "price".into(),
                     data_type: "DECIMAL(10,2)".into(),
+                    numeric: true,
                     nullable: true,
                     default: None,
                     comment: None,
                 },
             ],
-            constraints: vec![crate::catalog::Constraint {
+            constraints: vec![crate::core::catalog::Constraint {
                 kind: "PRIMARY KEY".into(),
                 text: "PRIMARY KEY(id)".into(),
                 columns: vec!["id".into()],

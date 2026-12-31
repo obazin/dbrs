@@ -13,7 +13,7 @@ check: test clippy fmt-check doc-check
 test:
     cargo test
 
-# Clippy over every target, warnings denied (clippy.toml keeps process starts in duckdb_cli)
+# Clippy over every target, warnings denied (clippy.toml keeps process starts in core::cli)
 clippy:
     cargo clippy --all-targets -- -D warnings
 

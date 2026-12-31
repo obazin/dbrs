@@ -2,9 +2,9 @@
 
 use serde_json::{Map, Value};
 
+use crate::core::query_output::Cell;
+use crate::core::sql::{literal, quote_identifier};
 use crate::format;
-use crate::query_output::Cell;
-use crate::sql::{literal, quote_identifier};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyFormat {

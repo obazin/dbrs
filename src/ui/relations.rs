@@ -10,7 +10,7 @@ use ratatui::widgets::{BorderType, Paragraph};
 
 use super::{panel, render_centered};
 use crate::application::{Application, Focus, Side};
-use crate::catalog::ForeignKey;
+use crate::core::catalog::ForeignKey;
 use crate::format;
 use crate::theme;
 

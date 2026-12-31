@@ -6,18 +6,17 @@ mod support;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ddb_rs::catalog::{
-    RelationDetails, RelationKind, RelationName, STARTUP_STATEMENT, Startup, details_statement,
-};
-use ddb_rs::duckdb_cli::{DuckdbCli, QueryError};
-use ddb_rs::plan::{Plan, explain_statement};
-use ddb_rs::query_output::Cell;
-use ddb_rs::runner::{Runner, Slot};
-use ddb_rs::sql::browse::{Browse, Condition, Operator, Sort, SortDirection};
+use ddb_rs::core::catalog::{RelationKind, RelationName, Startup};
+use ddb_rs::core::cli::{DatabaseCli, QueryError};
+use ddb_rs::core::engine::Engine;
+use ddb_rs::core::query_output::Cell;
+use ddb_rs::core::runner::{Runner, Slot};
+use ddb_rs::core::sql::browse::{Browse, Condition, Operator, Sort, SortDirection};
+use ddb_rs::duckdb::Duckdb;
 use support::{duckdb_executable, fixture};
 
-fn cli(fixture: &support::Fixture) -> DuckdbCli {
-    DuckdbCli::new(duckdb_executable(), fixture.path())
+fn cli(fixture: &support::Fixture) -> DatabaseCli {
+    DatabaseCli::new(&Duckdb, duckdb_executable(), fixture.path())
 }
 
 fn products() -> RelationName {
@@ -30,8 +29,12 @@ fn products() -> RelationName {
 #[test]
 fn the_catalog_lists_the_tables_and_views_of_every_schema() {
     let fixture = fixture();
-    let startup =
-        Startup::from_output(&cli(&fixture).run(STARTUP_STATEMENT, usize::MAX).unwrap()).unwrap();
+    let startup = Startup::from_output(
+        &cli(&fixture)
+            .run(&Duckdb.startup_statement(), usize::MAX)
+            .unwrap(),
+    )
+    .unwrap();
     assert!(
         startup.version.starts_with('v'),
         "version: {}",
@@ -72,9 +75,9 @@ fn the_catalog_lists_the_tables_and_views_of_every_schema() {
 fn details_give_columns_constraints_and_indexes() {
     let fixture = fixture();
     let output = cli(&fixture)
-        .run(&details_statement(&products()), usize::MAX)
+        .run(&Duckdb.details_statement(&products()), usize::MAX)
         .unwrap();
-    let details = RelationDetails::from_output(&output).unwrap();
+    let details = Duckdb.read_details(&output).unwrap();
     let columns: Vec<(&str, &str, bool)> = details
         .columns
         .iter()
@@ -110,7 +113,7 @@ fn an_oddly_named_relation_reads_like_any_other() {
     };
     let output = cli(&fixture)
         .run(
-            &Browse::relation(relation).page_statement(RelationKind::Table, 10, 0),
+            &Browse::relation(relation).page_statement("rowid", 10, 0),
             usize::MAX,
         )
         .unwrap();
@@ -130,10 +133,7 @@ fn a_sorted_page_comes_in_order() {
     let mut browse = Browse::relation(products());
     browse.sorts.push(sort);
     let output = cli(&fixture)
-        .run(
-            &browse.page_statement(RelationKind::Table, 5, 0),
-            usize::MAX,
-        )
+        .run(&browse.page_statement("rowid", 5, 0), usize::MAX)
         .unwrap();
     let set = output.last().unwrap();
     let stocks: Vec<u64> = set
@@ -237,7 +237,7 @@ fn a_cancelled_query_reports_cancelled() {
 #[test]
 fn a_missing_cli_says_how_to_name_one() {
     let fixture = fixture();
-    let missing = DuckdbCli::new("/nonexistent/duckdb", fixture.path());
+    let missing = DatabaseCli::new(&Duckdb, "/nonexistent/duckdb", fixture.path());
     match missing.run("SELECT 1", usize::MAX) {
         Err(QueryError::Launch(message)) => assert!(message.contains("--duckdb"), "{message}"),
         other => panic!("gave {other:?}"),
@@ -288,13 +288,13 @@ fn output_the_parser_cannot_read_is_an_output_error() {
 /// A stand-in for the duckdb CLI: a shell script in the fixture's folder that
 /// ignores its arguments and prints what a test needs the real one to.
 #[cfg(unix)]
-fn stand_in_cli(fixture: &support::Fixture, script: &str) -> DuckdbCli {
+fn stand_in_cli(fixture: &support::Fixture, script: &str) -> DatabaseCli {
     use std::os::unix::fs::PermissionsExt;
 
     let executable = fixture.folder().join("stand-in-duckdb");
     std::fs::write(&executable, format!("#!/bin/sh\n{script}\n")).unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-    DuckdbCli::new(executable, fixture.path())
+    DatabaseCli::new(&Duckdb, executable, fixture.path())
 }
 
 /// A CLI that dies partway through a row, as an out-of-memory kill or a crash
@@ -473,7 +473,7 @@ fn a_json_column_holding_newlines_does_not_fail_its_result() {
 fn a_row_of_exactly_the_longest_length_reads_and_one_byte_more_does_not() {
     let fixture = fixture();
     // `{"t":"…"}`: the row's own text, without the `[` and `]` around it.
-    let longest = ddb_rs::query_output::MAX_ROW_BYTES - "{\"t\":\"\"}".len();
+    let longest = ddb_rs::core::query_output::MAX_ROW_BYTES - "{\"t\":\"\"}".len();
     let statement = |length: usize| format!("SELECT repeat('a', {length}) AS t");
     let output = cli(&fixture).run(&statement(longest), usize::MAX);
     assert!(
@@ -518,11 +518,11 @@ fn a_plan_is_read_estimated_then_measured() {
     let sql = "SELECT category, count(*) FROM products WHERE stock > 2100 GROUP BY category;";
     for analyze in [false, true] {
         let output = cli(&fixture)
-            .start_document(&explain_statement(sql, analyze))
+            .start_plan(sql, analyze)
             .unwrap()
             .finish()
             .unwrap();
-        let plan = Plan::from_output(&output).unwrap();
+        let plan = Duckdb.read_plan(&output).unwrap();
         assert_eq!(plan.analyzed, analyze);
         let scan = plan
             .steps
@@ -540,12 +540,12 @@ fn the_statements_after_an_explained_one_are_not_read() {
     let fixture = fixture();
     let sql = "SELECT 1; SELECT range FROM range(100000000000);";
     let output = cli(&fixture)
-        .start_document(&explain_statement(sql, false))
+        .start_plan(sql, false)
         .unwrap()
         .finish()
         .unwrap();
     assert_eq!(output.last().unwrap().rows.len(), 1);
-    assert!(!Plan::from_output(&output).unwrap().steps.is_empty());
+    assert!(!Duckdb.read_plan(&output).unwrap().steps.is_empty());
 }
 
 #[cfg(unix)]
@@ -575,7 +575,7 @@ fn dropping_the_runner_kills_its_queries() {
 fn measuring_a_statement_that_writes_is_refused() {
     let fixture = fixture();
     let result = cli(&fixture)
-        .start_document(&explain_statement("DELETE FROM products", true))
+        .start_plan("DELETE FROM products", true)
         .unwrap()
         .finish();
     match result {

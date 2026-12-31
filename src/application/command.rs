@@ -5,8 +5,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use super::{Application, Focus, Popup};
 use crate::copy_format::CopyFormat;
-use crate::sql::browse::Condition;
-use crate::sql::statements::holds_several_statements;
+use crate::core::sql::browse::Condition;
 
 /// A command, as the help lists it.
 pub struct Command {
@@ -143,7 +142,7 @@ impl Application {
             self.refuse(":where takes a condition, such as stock > 10");
             return;
         }
-        if holds_several_statements(condition) {
+        if self.engine().holds_several_statements(condition) {
             self.refuse(":where takes one condition, not another statement");
             return;
         }

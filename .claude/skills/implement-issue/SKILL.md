@@ -36,7 +36,7 @@ Take the GitHub issue passed in `$ARGUMENTS` (a number with a leading `#`, e.g. 
 | --- | --- |
 | ratatui, crossterm, clap or serde API specifics | context7 (`mcp__context7__*`): live docs, not memory |
 | DuckDB SQL, the catalog functions or the CLI's flags | context7, and the CLI itself on a scratch database: `duckdb -c '<sql>'` |
-| Any edit to `src/duckdb_cli.rs`, `src/runner.rs`, `src/sql.rs`, `src/catalog.rs` or `src/query_output.rs` | the `duckdb-cli-reviewer` agent after the edit |
+| Any edit to `src/core/` or `src/duckdb/` | the `database-cli-reviewer` agent after the edit |
 
 ## 4. Implement — one atomic commit per step, every rule applies
 

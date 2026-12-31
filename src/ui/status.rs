@@ -10,7 +10,7 @@ use ratatui::widgets::Paragraph;
 
 use super::spinner;
 use crate::application::{Application, Focus, Mode, Popup, StatusKind, Tab};
-use crate::catalog::RelationKind;
+use crate::core::catalog::RelationKind;
 use crate::format;
 use crate::theme;
 
@@ -88,7 +88,11 @@ fn facts(application: &Application) -> Vec<String> {
         format::counted(relations.len() - tables, "view", "views"),
         format::counted(application.catalog.schema_count(), "schema", "schemas"),
     ));
-    facts.push(format!("DuckDB {}", application.version));
+    facts.push(format!(
+        "{} {}",
+        application.engine().name(),
+        application.version
+    ));
     facts
 }
 

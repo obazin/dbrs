@@ -11,8 +11,8 @@ use super::results::render_unread;
 use super::{render_centered, render_waiting};
 use crate::application::Application;
 use crate::chart::ChartKind;
+use crate::core::runner::Slot;
 use crate::format;
-use crate::runner::Slot;
 use crate::theme;
 
 /// The widest label beside a bar.

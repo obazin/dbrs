@@ -135,8 +135,11 @@ LONG_FUNCTION_LINES = 60
 COMPLEX_FUNCTION_CYCLOMATIC = 15
 DUPLICATION_MINIMUM_TOKENS = 70
 
-# The flags every query's process runs with (`.claude/rules/read-only.md`).
-READ_ONLY_FLAGS = ["-readonly", "-safe", "-no-init"]
+# The flags every query's process runs with (`.claude/rules/read-only.md`), by
+# the file of the engine that gives them.
+READ_ONLY_FLAGS = {
+    "src/duckdb/mod.rs": ["-readonly", "-safe", "-no-init"],
+}
 
 # Crates that would link a database instead of driving the CLI.
 DATABASE_CRATES = ["duckdb", "libduckdb-sys", "rusqlite", "libsqlite3-sys", "sqlx", "diesel", "postgres", "mysql"]
@@ -364,8 +367,12 @@ def search_text(pattern: str, files: list[str]) -> list[str]:
 
 
 def missing_read_only_flags() -> list[str]:
-    code = code_of("src/duckdb_cli.rs")
-    return [f'src/duckdb_cli.rs: "{flag}" is not among the arguments' for flag in READ_ONLY_FLAGS if f'"{flag}"' not in code]
+    return [
+        f'{file}: "{flag}" is not among the arguments'
+        for file, flags in READ_ONLY_FLAGS.items()
+        for flag in flags
+        if f'"{flag}"' not in code_of(file)
+    ]
 
 
 def database_crates() -> list[str]:
@@ -422,13 +429,13 @@ RULE_CHECKS = [
         "read-only.md",
         "The CLI's read-only flags",
         missing_read_only_flags,
-        guards=["src/duckdb_cli.rs"],
+        guards=list(READ_ONLY_FLAGS),
     ),
     RuleCheck("read-only.md", "A database library among the dependencies", database_crates, guards=["Cargo.toml"]),
     RuleCheck(
         "layers.md",
         "The interface reaching the CLI or the runner",
-        lambda: search_code(r"\bduckdb_cli\b|\bRunner\b|\.submit\(|\.cancel(_all)?\(", tracked_under(["src/ui/"])),
+        lambda: search_code(r"\bDatabaseCli\b|\bRunner\b|\.submit\(|\.cancel(_all)?\(", tracked_under(["src/ui/"])),
     ),
     RuleCheck(
         "layers.md",
@@ -1016,7 +1023,7 @@ def audit(date: str, skip_advisories: bool) -> None:
         "",
         "No command can tell these apart from correct code, so the score does not cover them; `/audit`'s unscored review reads for them:",
         "",
-        "- the read-only boundary read adversarially (`.claude/rules/read-only.md`, the `duckdb-cli-reviewer` agent);",
+        "- the read-only boundary read adversarially (`.claude/rules/read-only.md`, the `database-cli-reviewer` agent);",
         "- README.md describing what the explorer does: its views, keys and options (`.claude/rules/documentation.md`);",
         "- each layer keeping to its job beyond what the searches see (`.claude/rules/layers.md`);",
         "- naming, and whether a reader can follow the code.",

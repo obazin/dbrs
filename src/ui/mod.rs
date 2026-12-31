@@ -29,8 +29,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use crate::application::{Application, DrawnSizes, Focus};
+use crate::core::engine::Engine;
+use crate::core::runner::Slot;
 use crate::format;
-use crate::runner::Slot;
 use crate::theme;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -123,14 +124,14 @@ pub(crate) fn render_centered(frame: &mut Frame, area: Rect, lines: Vec<Line<'st
     );
 }
 
-/// DuckDB's message, as it printed it (its caret under the faulty spot
+/// The database's message, as its CLI printed it (its caret under the faulty spot
 /// included).
-pub(crate) fn render_error(frame: &mut Frame, area: Rect, message: &str) {
+pub(crate) fn render_error(frame: &mut Frame, area: Rect, engine: &dyn Engine, message: &str) {
     let mut lines = vec![
         Line::from(vec![
             Span::styled(" ✗ ", theme::badge(theme::ERROR)),
             Span::styled(
-                " DuckDB refused this",
+                format!(" {} refused this", engine.name()),
                 theme::error().add_modifier(Modifier::BOLD),
             ),
         ]),

@@ -90,7 +90,7 @@ fn render_condition_form(frame: &mut Frame, builder: &FilterBuilder, form: &Cond
         .get(form.column)
         .map(|(name, _)| name.as_str())
         .unwrap_or_default();
-    let operator = form.shown_operator();
+    let operator = builder.operator_of(form);
     let selected = |one: FormField| form.field == one;
     let mut lines = vec![
         field("column", column, selected(FormField::Column), true),

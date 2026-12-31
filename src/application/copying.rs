@@ -3,11 +3,11 @@
 
 use super::Application;
 use crate::copy_format::{CopyFormat, tab_separated};
+use crate::core::query_output::Cell;
+use crate::core::sql::browse::Browse;
+use crate::core::sql::{qualified_name, quote_identifier};
 use crate::format;
 use crate::grid::Grid;
-use crate::query_output::Cell;
-use crate::sql::browse::Browse;
-use crate::sql::{qualified_name, quote_identifier};
 
 /// The most text copied: terminals drop a longer one without a word.
 const LARGEST_COPY: usize = 1 << 20;

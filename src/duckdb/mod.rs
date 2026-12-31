@@ -1,0 +1,187 @@
+//! DuckDB. Each query is a run of
+//! `duckdb -readonly -safe -no-init -json <file> -c <sql>`:
+//!
+//! - `-readonly` opens the file read-only, so a statement that writes fails;
+//! - `-safe` turns off file system access (`COPY … TO`, `ATTACH`, `read_csv`,
+//!   installing extensions), the dot commands that reach outside (`.shell`,
+//!   `.output`), and locks the configuration so no statement turns them back on;
+//! - `-no-init` skips `~/.duckdbrc`, which could change the output format.
+
+pub mod catalog;
+pub mod plan;
+pub mod statements;
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use crate::core::catalog::{Relation, RelationDetails, RelationKind, RelationName, Startup};
+use crate::core::engine::Engine;
+use crate::core::plan::Plan;
+use crate::core::query_output::{Cell, Notation, OutputParser, QueryOutput};
+use crate::core::sql::browse::{Browse, Operator};
+use crate::core::sql::qualified_name;
+
+/// The engine of `.duckdb` files.
+#[derive(Debug)]
+pub struct Duckdb;
+
+const NOTATION: Notation = Notation { program: "duckdb" };
+
+impl Engine for Duckdb {
+    fn name(&self) -> &'static str {
+        "DuckDB"
+    }
+
+    fn program(&self) -> &'static str {
+        NOTATION.program
+    }
+
+    fn option(&self) -> &'static str {
+        "--duckdb"
+    }
+
+    fn arguments(&self, database: &Path, sql: &str) -> Vec<OsString> {
+        let mut arguments: Vec<OsString> = ["-readonly", "-safe", "-no-init", "-json"]
+            .map(OsString::from)
+            .to_vec();
+        arguments.extend([database.into(), "-c".into(), sql.into()]);
+        arguments
+    }
+
+    fn notation(&self) -> Notation {
+        NOTATION
+    }
+
+    fn startup_statement(&self) -> String {
+        catalog::STARTUP_STATEMENT.to_string()
+    }
+
+    fn read_startup(&self, output: &QueryOutput) -> Result<Startup, String> {
+        Startup::from_output(output)
+    }
+
+    fn details_statement(&self, relation: &RelationName) -> String {
+        catalog::details_statement(relation)
+    }
+
+    fn read_details(&self, output: &QueryOutput) -> Result<RelationDetails, String> {
+        RelationDetails::from_output(output, is_numeric_type)
+    }
+
+    /// Ties go by a row's place in its table, or by all of a view's columns.
+    fn page_statement(
+        &self,
+        browse: &Browse,
+        relation: &Relation,
+        limit: usize,
+        offset: usize,
+    ) -> String {
+        let tie_break = match relation.kind {
+            RelationKind::Table => "rowid",
+            RelationKind::View => "COLUMNS(*)",
+        };
+        browse.page_statement(tie_break, limit, offset)
+    }
+
+    fn summary_statement(
+        &self,
+        relation: &RelationName,
+        _details: Option<&RelationDetails>,
+    ) -> Result<String, String> {
+        Ok(format!("SUMMARIZE {}", qualified_name(relation)))
+    }
+
+    fn plan_arguments(&self, database: &Path, sql: &str, analyze: bool) -> Vec<OsString> {
+        self.arguments(database, &plan::explain_statement(sql, analyze))
+    }
+
+    /// The CLI prints a plan as one JSON document, whatever its output format.
+    fn plan_parser(&self) -> OutputParser {
+        OutputParser::document(NOTATION)
+    }
+
+    fn read_plan(&self, output: &QueryOutput) -> Result<Plan, String> {
+        plan::read_plan(output)
+    }
+
+    fn holds_several_statements(&self, sql: &str) -> bool {
+        statements::holds_several_statements(sql)
+    }
+
+    fn operators(&self) -> &'static [Operator] {
+        &[
+            Operator::Equal,
+            Operator::NotEqual,
+            Operator::Less,
+            Operator::LessOrEqual,
+            Operator::Greater,
+            Operator::GreaterOrEqual,
+            Operator::LikeInAnyCase,
+            Operator::IsNull,
+            Operator::IsNotNull,
+        ]
+    }
+
+    /// A number with a fraction is quoted, so that DuckDB reads it in the
+    /// column's own type: a FLOAT is not equal to the decimal it is printed as.
+    fn comparable(&self, cell: &Cell) -> Result<Cell, &'static str> {
+        Ok(match cell {
+            Cell::Number(number) if number.contains(['.', 'e', 'E']) => Cell::Text(number.clone()),
+            cell => cell.clone(),
+        })
+    }
+}
+
+/// Whether a DuckDB type holds numbers, which read right-aligned.
+fn is_numeric_type(data_type: &str) -> bool {
+    let base = data_type.split('(').next().unwrap_or_default().trim();
+    matches!(
+        base,
+        "TINYINT"
+            | "SMALLINT"
+            | "INTEGER"
+            | "BIGINT"
+            | "HUGEINT"
+            | "UTINYINT"
+            | "USMALLINT"
+            | "UINTEGER"
+            | "UBIGINT"
+            | "UHUGEINT"
+            | "FLOAT"
+            | "DOUBLE"
+            | "REAL"
+            | "DECIMAL"
+            | "NUMERIC"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_types_include_parameterised_decimals() {
+        assert!(is_numeric_type("DECIMAL(10,2)"));
+        assert!(is_numeric_type("BIGINT"));
+        assert!(!is_numeric_type("VARCHAR"));
+        assert!(!is_numeric_type("INTEGER[]"));
+    }
+
+    #[test]
+    fn ties_go_by_the_row_of_a_table_and_the_columns_of_a_view() {
+        let name = RelationName {
+            schema: "main".into(),
+            name: "orders".into(),
+        };
+        let mut browse = Browse::relation(name.clone());
+        browse.cycle_sort("status");
+        let page = |kind| {
+            let relation = Relation::new(name.clone(), kind);
+            Duckdb.page_statement(&browse, &relation, 10, 0)
+        };
+        let table = page(RelationKind::Table);
+        assert!(table.contains("NULLS LAST, rowid\n"), "{table}");
+        let view = page(RelationKind::View);
+        assert!(view.contains("NULLS LAST, COLUMNS(*)\n"), "{view}");
+    }
+}

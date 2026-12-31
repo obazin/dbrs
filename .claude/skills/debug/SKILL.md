@@ -20,7 +20,7 @@ Never change code to see whether the problem goes away. Each step below produces
 ## 2. Gather evidence
 
 - Read the error whole: the status line, DuckDB's message, a panic's backtrace (`RUST_BACKTRACE=1`, set by the dev shell). The terminal is restored before the error prints.
-- Locate the layer the bug lives on (`.claude/rules/layers.md`): wrong SQL is `sql`'s or `catalog`'s; a wrong value from right JSON is `query_output`'s; right state drawn wrong is `ui`'s; a key doing the wrong thing is `application`'s; a hang or a stale result is `runner`'s or `duckdb_cli`'s.
+- Locate the layer the bug lives on (`.claude/rules/layers.md`): wrong SQL is `core::sql`'s or the engine's (`duckdb`); a wrong value from right JSON is `query_output`'s; right state drawn wrong is `ui`'s; a key doing the wrong thing is `application`'s; a hang or a stale result is `core::runner`'s or `core::cli`'s.
 - Read the code the failing path runs, from the key or the entry point down, before forming any opinion.
 - Check what changed: `git log -p` on the files involved, and `git bisect` when the bug appeared between two known commits.
 
@@ -39,7 +39,7 @@ Follow `.claude/rules/testing.md`:
 2. Fix the cause, not the symptom: the smallest change that makes the test pass.
 3. Run the test, then the gates of `.claude/rules/quality-gates.md` (`just check`).
 4. Search for the same mistake elsewhere (ast-grep, `.claude/rules/code-search.md`) and fix each occurrence under its own test.
-5. A fix to `src/duckdb_cli.rs`, `src/runner.rs`, `src/sql.rs`, `src/catalog.rs` or `src/query_output.rs` goes through the `duckdb-cli-reviewer` agent (`.claude/rules/read-only.md`).
+5. A fix to `src/core/` or `src/duckdb/` goes through the `database-cli-reviewer` agent (`.claude/rules/read-only.md`).
 6. Commit with a title saying what the fix changes (`.claude/rules/git.md`): `fix(sql): quote a sort column holding a double quote (#<number>)`.
 
 ## Forbidden

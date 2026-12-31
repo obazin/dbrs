@@ -5,10 +5,10 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use super::Application;
 use super::motion::Motion;
+use crate::core::query_output::Cell;
+use crate::core::sql::browse::{Condition, Operator};
+use crate::core::sql::is_plain_number;
 use crate::grid::GridColumn;
-use crate::query_output::Cell;
-use crate::sql::browse::{Condition, Operator};
-use crate::sql::is_plain_number;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FormField {
@@ -41,18 +41,12 @@ impl FormField {
 pub struct ConditionForm {
     /// An index into the builder's columns.
     pub column: usize,
-    /// An index into [`Operator::ALL`].
+    /// An index into the builder's operators.
     pub operator: usize,
     pub value: String,
     pub field: FormField,
     /// The condition it takes the place of; without one it is a new one.
     replaces: Option<usize>,
-}
-
-impl ConditionForm {
-    pub fn shown_operator(&self) -> Operator {
-        Operator::ALL[self.operator % Operator::ALL.len()]
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -62,6 +56,8 @@ pub struct FilterBuilder {
     pub form: Option<ConditionForm>,
     /// The columns' names, and whether they hold numbers.
     pub columns: Vec<(String, bool)>,
+    /// The comparisons to choose from.
+    pub operators: &'static [Operator],
 }
 
 /// What a key asks of the builder.
@@ -79,15 +75,26 @@ fn step(index: usize, length: usize, forward: bool) -> usize {
 }
 
 impl FilterBuilder {
-    pub(super) fn new(conditions: Vec<Condition>, columns: &[GridColumn]) -> FilterBuilder {
+    pub(super) fn new(
+        conditions: Vec<Condition>,
+        columns: &[GridColumn],
+        operators: &'static [Operator],
+    ) -> FilterBuilder {
         FilterBuilder {
             conditions,
+            operators,
             columns: columns
                 .iter()
                 .map(|column| (column.name.clone(), column.numeric))
                 .collect(),
             ..FilterBuilder::default()
         }
+    }
+
+    /// The operator the form has chosen.
+    pub fn operator_of(&self, form: &ConditionForm) -> Operator {
+        let operator = self.operators.get(form.operator).copied();
+        operator.unwrap_or(Operator::Equal)
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent, motion: Option<Motion>) -> Answer {
@@ -129,7 +136,8 @@ impl FilterBuilder {
         let position = self.columns.iter().position(|(name, _)| name == column);
         self.form = position.map(|position| ConditionForm {
             column: position,
-            operator: Operator::ALL
+            operator: self
+                .operators
                 .iter()
                 .position(|other| other == operator)
                 .unwrap_or(0),
@@ -143,10 +151,13 @@ impl FilterBuilder {
     }
 
     fn handle_form_key(&mut self, key: KeyEvent) {
+        let Some(form) = self.form.as_ref() else {
+            return;
+        };
+        let takes_value = self.operator_of(form).takes_value();
         let Some(form) = self.form.as_mut() else {
             return;
         };
-        let takes_value = form.shown_operator().takes_value();
         let forward = matches!(key.code, KeyCode::Right | KeyCode::Char('l'));
         let backward = matches!(key.code, KeyCode::Left | KeyCode::Char('h'));
         match key.code {
@@ -164,7 +175,7 @@ impl FilterBuilder {
                     form.column = step(form.column, self.columns.len(), forward);
                 }
                 FormField::Operator if forward || backward => {
-                    form.operator = step(form.operator, Operator::ALL.len(), forward);
+                    form.operator = step(form.operator, self.operators.len(), forward);
                 }
                 _ => {}
             },
@@ -178,7 +189,7 @@ impl FilterBuilder {
         let Some((column, numeric)) = self.columns.get(form.column) else {
             return;
         };
-        let operator = form.shown_operator();
+        let operator = self.operator_of(&form);
         let before = form
             .replaces
             .and_then(|position| self.conditions.get(position));
@@ -222,6 +233,8 @@ mod tests {
     use ratatui::crossterm::event::KeyModifiers;
 
     use super::*;
+    use crate::core::engine::Engine;
+    use crate::duckdb::Duckdb;
 
     fn press(builder: &mut FilterBuilder, code: KeyCode) -> Answer {
         let key = KeyEvent::new(code, KeyModifiers::NONE);
@@ -231,6 +244,7 @@ mod tests {
     fn builder() -> FilterBuilder {
         FilterBuilder {
             columns: vec![("name".into(), false), ("stock".into(), true)],
+            operators: Duckdb.operators(),
             ..FilterBuilder::default()
         }
     }

@@ -5,9 +5,10 @@
 //! its statement again.
 
 use super::{literal, qualified_name, quote_identifier};
-use crate::catalog::{RelationKind, RelationName};
+use crate::core::catalog::RelationName;
+use crate::core::engine::Engine;
+use crate::core::query_output::Cell;
 use crate::format;
-use crate::query_output::Cell;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortDirection {
@@ -31,25 +32,13 @@ pub enum Operator {
     LessOrEqual,
     Greater,
     GreaterOrEqual,
-    /// `LIKE`, in any letter case.
-    Like,
+    /// `ILIKE`: as `LIKE`, in any letter case.
+    LikeInAnyCase,
     IsNull,
     IsNotNull,
 }
 
 impl Operator {
-    pub const ALL: [Operator; 9] = [
-        Operator::Equal,
-        Operator::NotEqual,
-        Operator::Less,
-        Operator::LessOrEqual,
-        Operator::Greater,
-        Operator::GreaterOrEqual,
-        Operator::Like,
-        Operator::IsNull,
-        Operator::IsNotNull,
-    ];
-
     pub fn sql(self) -> &'static str {
         match self {
             Operator::Equal => "=",
@@ -58,7 +47,7 @@ impl Operator {
             Operator::LessOrEqual => "<=",
             Operator::Greater => ">",
             Operator::GreaterOrEqual => ">=",
-            Operator::Like => "ILIKE",
+            Operator::LikeInAnyCase => "ILIKE",
             Operator::IsNull => "IS NULL",
             Operator::IsNotNull => "IS NOT NULL",
         }
@@ -88,10 +77,12 @@ const LONGEST_VALUE: usize = 64 << 10;
 
 impl Condition {
     /// The condition that `column` holds the value `cell` shows, or why it
-    /// cannot be written. A number with a fraction is quoted, so that DuckDB
-    /// reads it in the column's own type: a FLOAT is not equal to the decimal
-    /// it is printed as.
-    pub fn equal_to(column: &str, cell: &Cell) -> Result<Condition, &'static str> {
+    /// cannot be written.
+    pub fn equal_to(
+        column: &str,
+        cell: &Cell,
+        engine: &dyn Engine,
+    ) -> Result<Condition, &'static str> {
         let value = match cell {
             Cell::Nested(_) => return Err("a nested value cannot be compared as it shows"),
             Cell::Text(text) if text.contains('\0') => {
@@ -100,8 +91,7 @@ impl Condition {
             Cell::Text(text) if text.len() > LONGEST_VALUE => {
                 return Err("the value is too long to be compared");
             }
-            Cell::Number(number) if number.contains(['.', 'e', 'E']) => Cell::Text(number.clone()),
-            cell => cell.clone(),
+            cell => engine.comparable(cell)?,
         };
         Ok(Condition::Comparison {
             column: column.to_string(),
@@ -210,16 +200,12 @@ impl Browse {
 
     /// One page of the rows of a relation. Rows the sorts leave equal have to
     /// come in the same order for every page, or one could show twice and
-    /// another never: a table's go by their place in it, a view's by all of
-    /// their columns.
-    pub fn page_statement(&self, kind: RelationKind, limit: usize, offset: usize) -> String {
-        let last_sort = match kind {
-            _ if self.sorts.is_empty() => "",
-            RelationKind::Table => ", rowid",
-            RelationKind::View => ", COLUMNS(*)",
-        };
+    /// another never: `tie_break` is what they go by.
+    pub fn page_statement(&self, tie_break: &str, limit: usize, offset: usize) -> String {
         let rows = self.select("*");
-        format!("{rows}{last_sort}\nLIMIT {limit} OFFSET {offset}")
+        let separator = if self.sorts.is_empty() { "" } else { ", " };
+        let tie_break = if self.sorts.is_empty() { "" } else { tie_break };
+        format!("{rows}{separator}{tie_break}\nLIMIT {limit} OFFSET {offset}")
     }
 
     /// The exact number of rows, as `row_count`.
@@ -294,6 +280,7 @@ pub fn counts_statement(browses: &[Browse]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::duckdb::Duckdb;
 
     fn orders() -> Browse {
         Browse::relation(RelationName {
@@ -314,7 +301,7 @@ mod tests {
     fn a_page_is_the_statement_with_limit_and_offset() {
         assert_eq!(orders().statement(), "SELECT *\nFROM \"main\".\"orders\";");
         assert_eq!(
-            orders().page_statement(RelationKind::Table, 200, 400),
+            orders().page_statement("rowid", 200, 400),
             "SELECT *\nFROM \"main\".\"orders\"\nLIMIT 200 OFFSET 400"
         );
     }
@@ -323,15 +310,14 @@ mod tests {
     fn a_page_in_order_settles_the_ties() {
         let mut browse = orders();
         browse.cycle_sort("status");
-        let table = browse.page_statement(RelationKind::Table, 10, 0);
-        assert!(table.contains("NULLS LAST, rowid\n"), "{table}");
-        let view = browse.page_statement(RelationKind::View, 10, 0);
-        assert!(view.contains("NULLS LAST, COLUMNS(*)\n"), "{view}");
+        let page = browse.page_statement("rowid", 10, 0);
+        assert!(page.contains("NULLS LAST, rowid\n"), "{page}");
     }
 
     #[test]
     fn a_value_is_met_by_the_rows_that_show_it() {
-        let equal_to = |cell: Cell| Condition::equal_to("a", &cell).map(|one| one.display());
+        let equal_to =
+            |cell: Cell| Condition::equal_to("a", &cell, &Duckdb).map(|one| one.display());
         assert_eq!(equal_to(Cell::Number("40".into())).unwrap(), "a = 40");
         assert_eq!(equal_to(Cell::Number("0.7".into())).unwrap(), "a = '0.7'");
         assert_eq!(equal_to(Cell::Null).unwrap(), "a IS NULL");

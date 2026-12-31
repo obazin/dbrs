@@ -1,18 +1,14 @@
-//! Runs SQL through the duckdb CLI, one process per query.
+//! Runs SQL through a database's CLI, one process per query.
 //!
-//! ddb-rs links no database library. Each query is a run of
-//! `duckdb -readonly -safe -no-init -json <file> -c <sql>`:
-//!
-//! - `-readonly` opens the file read-only, so a statement that writes fails;
-//! - `-safe` turns off file system access (`COPY … TO`, `ATTACH`, `read_csv`,
-//!   installing extensions), the dot commands that reach outside (`.shell`,
-//!   `.output`), and locks the configuration so no statement turns them back on;
-//! - `-no-init` skips `~/.duckdbrc`, which could change the output format.
+//! ddb-rs links no database library. The [`Engine`] gives the arguments that
+//! open the file read-only and turn file system access off; this module is the
+//! only one that starts a process.
 //!
 //! A process starts in about ten milliseconds, even on a file of several
 //! gigabytes, and runs apart from the others: a query that is no longer
 //! wanted is cancelled by killing its process.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -22,7 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::query_output::{Flow, MAX_ROW_BYTES, OutputParser, QueryOutput, row_too_long};
+use super::engine::Engine;
+use super::query_output::{Flow, MAX_ROW_BYTES, OutputParser, QueryOutput, row_too_long};
 
 /// Why a query gave no result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +28,7 @@ pub enum QueryError {
     Launch(String),
     /// The query was cancelled before it finished.
     Cancelled,
-    /// DuckDB refused or failed the query: its message, as the CLI printed it.
+    /// The database refused or failed the query: its message, as the CLI printed it.
     Database(String),
     /// The CLI printed something ddb-rs cannot read.
     Output(String),
@@ -50,16 +47,22 @@ impl fmt::Display for QueryError {
 
 impl std::error::Error for QueryError {}
 
-/// The duckdb CLI, bound to one database file.
+/// An engine's CLI, bound to one database file.
 #[derive(Debug, Clone)]
-pub struct DuckdbCli {
+pub struct DatabaseCli {
+    engine: &'static dyn Engine,
     executable: PathBuf,
     database: PathBuf,
 }
 
-impl DuckdbCli {
-    pub fn new(executable: impl Into<PathBuf>, database: impl Into<PathBuf>) -> DuckdbCli {
-        DuckdbCli {
+impl DatabaseCli {
+    pub fn new(
+        engine: &'static dyn Engine,
+        executable: impl Into<PathBuf>,
+        database: impl Into<PathBuf>,
+    ) -> DatabaseCli {
+        DatabaseCli {
+            engine,
             executable: executable.into(),
             database: database.into(),
         }
@@ -69,18 +72,28 @@ impl DuckdbCli {
         &self.database
     }
 
-    /// The arguments every query runs with; see the module documentation.
-    fn command(&self, sql: &str) -> Command {
+    pub fn engine(&self) -> &'static dyn Engine {
+        self.engine
+    }
+
+    /// The database as an argument no CLI takes for something else: a name
+    /// such as `-bail` or `file:shop` starts with its folder.
+    fn database_argument(&self) -> PathBuf {
+        if self.database.is_relative() {
+            Path::new(".").join(&self.database)
+        } else {
+            self.database.clone()
+        }
+    }
+
+    fn command(&self, arguments: Vec<OsString>) -> Command {
         #[expect(
             clippy::disallowed_methods,
-            reason = "the one place a query's process is built, with its read-only flags"
+            reason = "the one place a query's process is built, with its engine's read-only flags"
         )]
         let mut command = Command::new(&self.executable);
         command
-            .args(["-readonly", "-safe", "-no-init", "-json"])
-            .arg(&self.database)
-            .arg("-c")
-            .arg(sql)
+            .args(arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -89,25 +102,37 @@ impl DuckdbCli {
 
     /// Starts `sql`; the rows past `row_limit` in a result set stop the run.
     pub fn start(&self, sql: &str, row_limit: usize) -> Result<RunningQuery, QueryError> {
-        self.start_with(sql, OutputParser::new(row_limit))
+        self.start_with(
+            self.engine.arguments(&self.database_argument(), sql),
+            OutputParser::new(self.engine.notation(), row_limit),
+        )
     }
 
-    /// Starts `sql`, whose output is one JSON document rather than rows: the
-    /// CLI prints a plan that way, whatever its output format. The end of the
-    /// document stops the run.
-    pub fn start_document(&self, sql: &str) -> Result<RunningQuery, QueryError> {
-        self.start_with(sql, OutputParser::document())
+    /// Starts the reading of the plan of `sql`, which runs when `analyze` is
+    /// set.
+    pub fn start_plan(&self, sql: &str, analyze: bool) -> Result<RunningQuery, QueryError> {
+        self.start_with(
+            self.engine
+                .plan_arguments(&self.database_argument(), sql, analyze),
+            self.engine.plan_parser(),
+        )
     }
 
-    fn start_with(&self, sql: &str, parser: OutputParser) -> Result<RunningQuery, QueryError> {
-        let mut child = self.command(sql).spawn().map_err(|error| {
+    fn start_with(
+        &self,
+        arguments: Vec<OsString>,
+        parser: OutputParser,
+    ) -> Result<RunningQuery, QueryError> {
+        let program = self.engine.program();
+        let mut child = self.command(arguments).spawn().map_err(|error| {
             let executable = self.executable.display();
             if error.kind() == io::ErrorKind::NotFound {
+                let option = self.engine.option();
                 QueryError::Launch(format!(
-                    "the duckdb CLI was not found ({executable}): install it, or name it with --duckdb"
+                    "the {program} CLI was not found ({executable}): install it, or name it with {option}"
                 ))
             } else {
-                QueryError::Launch(format!("cannot start the duckdb CLI ({executable}): {error}"))
+                QueryError::Launch(format!("cannot start the {program} CLI ({executable}): {error}"))
             }
         })?;
         let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
@@ -115,9 +140,9 @@ impl DuckdbCli {
             // process is stopped and reaped rather than left running unread.
             let _ = child.kill();
             let _ = child.wait();
-            return Err(QueryError::Launch(
-                "the duckdb CLI started without its output pipes".to_string(),
-            ));
+            return Err(QueryError::Launch(format!(
+                "the {program} CLI started without its output pipes"
+            )));
         };
         // Read on its own thread, so a long error never fills the pipe while
         // the rows are being read.
@@ -128,6 +153,7 @@ impl DuckdbCli {
             stdout,
             stderr_reader,
             parser,
+            program,
         })
     }
 
@@ -152,12 +178,13 @@ const MAX_LINE_BYTES: usize = MAX_ROW_BYTES + 3;
 fn read_line<'buffer>(
     reader: &mut impl BufRead,
     buffer: &'buffer mut Vec<u8>,
+    program: &str,
 ) -> Result<Option<&'buffer str>, String> {
     buffer.clear();
     let read = reader
         .take(MAX_LINE_BYTES as u64 + 1)
         .read_until(b'\n', buffer)
-        .map_err(|error| format!("cannot read the duckdb CLI's output: {error}"))?;
+        .map_err(|error| format!("cannot read the {program} CLI's output: {error}"))?;
     if read == 0 {
         return Ok(None);
     }
@@ -168,7 +195,7 @@ fn read_line<'buffer>(
     }
     std::str::from_utf8(buffer)
         .map(Some)
-        .map_err(|error| format!("cannot read the duckdb CLI's output: {error}"))
+        .map_err(|error| format!("cannot read the {program} CLI's output: {error}"))
 }
 
 /// How the reading of the CLI's output ended.
@@ -186,11 +213,11 @@ enum Reading {
 /// Reads the CLI's output into `parser` until it ends, the row limit stops
 /// it, or a line cannot be read. Returning closes `stdout`, so a CLI still
 /// writing learns that nothing reads it before it is killed.
-fn read_output(stdout: ChildStdout, parser: &mut OutputParser) -> Reading {
+fn read_output(stdout: ChildStdout, parser: &mut OutputParser, program: &str) -> Reading {
     let mut reader = BufReader::new(stdout);
     let mut buffer = Vec::new();
     loop {
-        let line = match read_line(&mut reader, &mut buffer) {
+        let line = match read_line(&mut reader, &mut buffer, program) {
             Ok(Some(line)) => line,
             Ok(None) => {
                 return parser
@@ -277,6 +304,8 @@ pub struct RunningQuery {
     stdout: ChildStdout,
     stderr_reader: JoinHandle<String>,
     parser: OutputParser,
+    /// The CLI's name, for the messages.
+    program: &'static str,
 }
 
 impl RunningQuery {
@@ -291,7 +320,7 @@ impl RunningQuery {
     /// process.
     pub fn finish(self) -> Result<QueryOutput, QueryError> {
         let mut parser = self.parser;
-        let reading = read_output(self.stdout, &mut parser);
+        let reading = read_output(self.stdout, &mut parser, self.program);
         if reading != Reading::Ended {
             let _ = lock(&self.child).kill();
         }
@@ -318,7 +347,7 @@ impl RunningQuery {
         if !succeeded {
             let message = stderr.trim();
             return Err(QueryError::Database(if message.is_empty() {
-                "the duckdb CLI stopped without a message".to_string()
+                format!("the {} CLI stopped without a message", self.program)
             } else {
                 message.to_string()
             }));
@@ -333,6 +362,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::duckdb::Duckdb;
 
     /// Poisons the lock on the query's process, as a thread panicking while
     /// it holds the lock would.
@@ -348,13 +378,23 @@ mod tests {
 
     /// A program standing in for the CLI: a shell script that ignores its
     /// arguments, in a folder removed on drop.
-    fn stand_in(script: &str) -> (tempfile::TempDir, DuckdbCli) {
+    fn stand_in(script: &str) -> (tempfile::TempDir, DatabaseCli) {
         let folder = tempfile::tempdir().unwrap();
         let executable = folder.path().join("stand-in-duckdb");
         std::fs::write(&executable, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let cli = DuckdbCli::new(executable, folder.path().join("unused.duckdb"));
+        let cli = DatabaseCli::new(&Duckdb, executable, folder.path().join("unused.duckdb"));
         (folder, cli)
+    }
+
+    #[test]
+    fn a_file_name_is_never_read_as_an_option() {
+        let argument = |database: &str| {
+            let cli = DatabaseCli::new(&Duckdb, "duckdb", database);
+            cli.database_argument().display().to_string()
+        };
+        assert_eq!(argument("-safe.duckdb"), "./-safe.duckdb");
+        assert_eq!(argument("/data/shop.duckdb"), "/data/shop.duckdb");
     }
 
     #[test]
@@ -376,13 +416,18 @@ mod tests {
         text.extend_from_slice(b"\nnext");
         let mut reader = io::Cursor::new(text);
         let mut buffer = Vec::new();
-        let line = read_line(&mut reader, &mut buffer).unwrap().unwrap();
+        let line = read_line(&mut reader, &mut buffer, "duckdb")
+            .unwrap()
+            .unwrap();
         assert_eq!(line.len(), MAX_LINE_BYTES);
-        assert_eq!(read_line(&mut reader, &mut buffer), Ok(Some("next")));
-        assert_eq!(read_line(&mut reader, &mut buffer), Ok(None));
+        assert_eq!(
+            read_line(&mut reader, &mut buffer, "duckdb"),
+            Ok(Some("next"))
+        );
+        assert_eq!(read_line(&mut reader, &mut buffer, "duckdb"), Ok(None));
 
         let mut reader = io::Cursor::new(vec![b'a'; MAX_LINE_BYTES + 1]);
-        assert!(read_line(&mut reader, &mut buffer).is_err());
+        assert!(read_line(&mut reader, &mut buffer, "duckdb").is_err());
     }
 
     #[test]
@@ -417,7 +462,7 @@ mod tests {
     #[test]
     fn a_poisoned_lock_still_waits_for_the_process() {
         // `true` ignores its arguments and exits at once, printing nothing.
-        let running = DuckdbCli::new("true", "unused.duckdb")
+        let running = DatabaseCli::new(&Duckdb, "true", "unused.duckdb")
             .start("SELECT 1", usize::MAX)
             .unwrap();
         poison(&running.child);

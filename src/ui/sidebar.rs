@@ -1,4 +1,4 @@
-//! The schema panel: the relations grouped under their schema, each with DuckDB's
+//! The schema panel: the relations grouped under their schema, each with an
 //! estimate of its rows, and the filter above them.
 
 use ratatui::Frame;
@@ -9,7 +9,7 @@ use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
 use super::{numbered_title, panel, render_centered};
 use crate::application::{Application, Focus};
-use crate::catalog::{Relation, RelationKind};
+use crate::core::catalog::{Relation, RelationKind};
 use crate::format;
 use crate::theme;
 

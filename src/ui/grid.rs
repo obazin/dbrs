@@ -11,10 +11,10 @@ use ratatui::widgets::{
 };
 
 use super::render_centered;
+use crate::core::query_output::Cell;
+use crate::core::sql::browse::{Sort, SortDirection};
 use crate::format;
 use crate::grid::{COLUMN_SPACING, Grid, GridColumn, cell_matches};
-use crate::query_output::Cell;
-use crate::sql::browse::{Sort, SortDirection};
 use crate::theme;
 
 pub struct GridOptions<'a> {

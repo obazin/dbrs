@@ -7,14 +7,13 @@
 use std::time::Duration;
 
 use super::{Application, Loadable, Outcome, Popup, StatusKind};
-use crate::catalog::RelationDetails;
-use crate::duckdb_cli::QueryError;
+use crate::core::catalog::RelationDetails;
+use crate::core::cli::QueryError;
+use crate::core::query_output::{QueryOutput, ResultSet};
+use crate::core::runner::{Completion, Slot};
+use crate::core::sql::browse::Browse;
 use crate::format;
 use crate::grid::Grid;
-use crate::plan::Plan;
-use crate::query_output::{QueryOutput, ResultSet};
-use crate::runner::{Completion, Slot};
-use crate::sql::browse::Browse;
 
 impl Application {
     pub(super) fn apply(&mut self, completion: Completion) {
@@ -50,7 +49,7 @@ impl Application {
     }
 
     fn apply_details(&mut self, output: &QueryOutput) {
-        match RelationDetails::from_output(output) {
+        match self.engine().read_details(output) {
             Ok(details) => {
                 self.details = Loadable::Ready(details);
                 let Some(details) = self.details_of_rows().cloned() else {
@@ -149,7 +148,7 @@ impl Application {
     }
 
     fn apply_plan(&mut self, output: &QueryOutput, elapsed: Duration) {
-        match Plan::from_output(output) {
+        match self.engine().read_plan(output) {
             Ok(plan) => {
                 self.plan = Loadable::Ready(plan);
                 self.inform(format!("explained · {}", format::duration(elapsed)));
@@ -206,9 +205,10 @@ impl Application {
 mod tests {
     use super::*;
     use crate::application::Settings;
-    use crate::catalog::Startup;
-    use crate::duckdb_cli::DuckdbCli;
-    use crate::query_output::parse_output;
+    use crate::core::catalog::Startup;
+    use crate::core::cli::DatabaseCli;
+    use crate::core::query_output::parse_output;
+    use crate::duckdb::Duckdb;
 
     /// Gives `application` the answer `output` in `slot`.
     fn answer(application: &mut Application, slot: Slot, output: &str) {
@@ -232,7 +232,7 @@ mod tests {
                 page_size: 10,
             };
             let mut application = Application::new(
-                DuckdbCli::new("/nonexistent/duckdb", "/nonexistent/file"),
+                DatabaseCli::new(&Duckdb, "/nonexistent/duckdb", "/nonexistent/file"),
                 Startup::from_output(&parse_output(startup).unwrap()).unwrap(),
                 settings,
             );

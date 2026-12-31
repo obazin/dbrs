@@ -5,7 +5,7 @@
 //! history of statements on the left, the SQL above the results on the
 //! right. The rows on screen are always those of the statement in the SQL
 //! panel: opening a relation writes its `SELECT`, and sorting or filtering
-//! writes it again ([`crate::sql::browse`]). The results panel has a tab for
+//! writes it again ([`crate::core::sql::browse`]). The results panel has a tab for
 //! the rows and one for each other view of the relation or the statement.
 //! Moving through the relations loads the one under the cursor once it rests
 //! there, so holding a key down does not start a query per step.
@@ -26,13 +26,14 @@ mod results;
 
 use std::time::{Duration, Instant};
 
-use crate::catalog::{Catalog, Relation, RelationDetails, Startup};
 use crate::chart::Chart;
-use crate::duckdb_cli::DuckdbCli;
+use crate::core::catalog::{Catalog, Relation, RelationDetails, Startup};
+use crate::core::cli::DatabaseCli;
+use crate::core::engine::Engine;
+use crate::core::plan::Plan;
+use crate::core::runner::{Runner, Slot};
+use crate::core::sql::browse::Browse;
 use crate::grid::Grid;
-use crate::plan::Plan;
-use crate::runner::{Runner, Slot};
-use crate::sql::browse::Browse;
 
 pub use command::{COMMANDS, Command, CommandLine};
 pub use editor::{EditorMode, SqlEditor};
@@ -172,7 +173,7 @@ pub struct Application {
 }
 
 impl Application {
-    pub fn new(cli: DuckdbCli, startup: Startup, settings: Settings) -> Application {
+    pub fn new(cli: DatabaseCli, startup: Startup, settings: Settings) -> Application {
         let file_size = std::fs::metadata(cli.database())
             .ok()
             .map(|metadata| metadata.len());
@@ -222,8 +223,13 @@ impl Application {
         self.settings
     }
 
-    pub fn cli(&self) -> &DuckdbCli {
+    pub fn cli(&self) -> &DatabaseCli {
         self.runner.cli()
+    }
+
+    /// The engine of the opened file.
+    pub fn engine(&self) -> &'static dyn Engine {
+        self.cli().engine()
     }
 
     /// The relation the structure, summary and relations tabs are about.

@@ -1,5 +1,5 @@
 //! The Structure tab: the relation's columns, its constraints and indexes, and
-//! the `CREATE` statement DuckDB keeps for it.
+//! the `CREATE` statement the database keeps for it.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -10,9 +10,9 @@ use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, 
 use super::highlight::highlight_sql;
 use super::{render_error, render_waiting};
 use crate::application::{Application, Focus, Loadable};
-use crate::catalog::{Column, Relation, RelationDetails};
+use crate::core::catalog::{Column, Relation, RelationDetails};
+use crate::core::runner::Slot;
 use crate::format;
-use crate::runner::Slot;
 use crate::theme;
 
 pub fn render(frame: &mut Frame, area: Rect, application: &Application) {
@@ -22,7 +22,7 @@ pub fn render(frame: &mut Frame, area: Rect, application: &Application) {
     let details = match &application.details {
         Loadable::Ready(details) => details,
         Loadable::Failed(message) => {
-            render_error(frame, area, message);
+            render_error(frame, area, application.engine(), message);
             return;
         }
         _ => {
@@ -180,7 +180,7 @@ fn column_row(position: usize, column: &Column, details: &RelationDetails) -> Ro
     } else {
         ""
     };
-    let type_style = if format::is_numeric_type(&column.data_type) {
+    let type_style = if column.numeric {
         Style::new().fg(theme::NUMBER)
     } else {
         Style::new().fg(theme::NESTED)

@@ -9,16 +9,19 @@ use std::time::{Duration, Instant};
 use ddb_rs::application::{
     Application, EditorMode, Focus, Loadable, Outcome, Popup, Settings, Tab,
 };
-use ddb_rs::catalog::{STARTUP_STATEMENT, Startup};
-use ddb_rs::duckdb_cli::DuckdbCli;
+use ddb_rs::core::cli::DatabaseCli;
+use ddb_rs::core::engine::Engine;
+use ddb_rs::duckdb::Duckdb;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use support::{Fixture, duckdb_executable, fixture};
 
 fn open(fixture: &Fixture, page_size: usize) -> Application {
-    let cli = DuckdbCli::new(duckdb_executable(), fixture.path());
-    let startup = Startup::from_output(&cli.run(STARTUP_STATEMENT, usize::MAX).unwrap()).unwrap();
+    let cli = DatabaseCli::new(&Duckdb, duckdb_executable(), fixture.path());
+    let startup = Duckdb
+        .read_startup(&cli.run(&Duckdb.startup_statement(), usize::MAX).unwrap())
+        .unwrap();
     let mut application = Application::new(
         cli,
         startup,

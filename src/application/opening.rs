@@ -7,10 +7,9 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use super::motion::Motion;
 use super::{Application, Focus, Loadable, Outcome, RelationsCursor, ResultsView, Tab};
-use crate::catalog::{RelationKind, RelationName, details_statement};
-use crate::plan::explain_statement;
-use crate::runner::Slot;
-use crate::sql::{self, browse::Browse, browse::Source, statements::holds_several_statements};
+use crate::core::catalog::RelationName;
+use crate::core::runner::Slot;
+use crate::core::sql::{self, browse::Browse, browse::Source};
 
 /// Rows left below the selection when the next page is asked for.
 const PAGE_LOOKAHEAD: usize = 20;
@@ -165,13 +164,13 @@ impl Application {
         let (statement, limit) = match &browse.source {
             Source::Relation(name) => {
                 let page_size = self.settings.page_size;
-                let kind = self
-                    .catalog
-                    .position(name)
-                    .map_or(RelationKind::View, |index| {
-                        self.catalog.relations[index].kind
-                    });
-                (browse.page_statement(kind, page_size, offset), page_size)
+                let Some(index) = self.catalog.position(name) else {
+                    return;
+                };
+                let relation = &self.catalog.relations[index];
+                let engine = self.engine();
+                let statement = engine.page_statement(browse, relation, page_size, offset);
+                (statement, page_size)
             }
             Source::Query(_) => (browse.statement(), self.settings.row_limit),
         };
@@ -222,7 +221,9 @@ impl Application {
         self.runner.cancel(Slot::Summary);
         self.structure_selected = 0;
         self.relations_cursor = RelationsCursor::default();
-        let statement = details_statement(&self.catalog.relations[index].name);
+        let statement = self
+            .engine()
+            .details_statement(&self.catalog.relations[index].name);
         self.runner.submit(Slot::Details, statement, usize::MAX);
     }
 
@@ -269,9 +270,14 @@ impl Application {
         let Some(name) = self.current_name() else {
             return;
         };
-        self.summary = Loadable::Loading;
-        self.runner
-            .submit(Slot::Summary, sql::summarize_statement(&name), usize::MAX);
+        let details = self.details.ready();
+        match self.engine().summary_statement(&name, details) {
+            Ok(statement) => {
+                self.summary = Loadable::Loading;
+                self.runner.submit(Slot::Summary, statement, usize::MAX);
+            }
+            Err(reason) => self.refuse(reason),
+        }
     }
 
     /// Shows the plan of the SQL panel's text, measured by running it when
@@ -282,15 +288,14 @@ impl Application {
             return;
         }
         let text = self.editor.text();
-        if holds_several_statements(&text) {
+        if self.engine().holds_several_statements(&text) {
             self.refuse("only one statement can be explained at a time");
             return;
         }
-        let statement = explain_statement(&text, analyze);
         self.set_tab(Tab::Explain);
         self.plan = Loadable::Loading;
         self.plan_selected = 0;
-        self.runner.submit_document(Slot::Plan, statement);
+        self.runner.submit_plan(Slot::Plan, &text, analyze);
     }
 
     // ── Going back ──────────────────────────────────────────────────────

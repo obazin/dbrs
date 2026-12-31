@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::query_output::Cell;
+use crate::core::query_output::Cell;
 
 /// A cell on one line: newlines and tabs become visible marks.
 pub fn cell_line(cell: &Cell) -> String {
@@ -36,29 +36,6 @@ pub fn cell_full(cell: &Cell) -> String {
         }
         other => cell_line(other),
     }
-}
-
-/// Whether a DuckDB type holds numbers, which read right-aligned.
-pub fn is_numeric_type(data_type: &str) -> bool {
-    let base = data_type.split('(').next().unwrap_or_default().trim();
-    matches!(
-        base,
-        "TINYINT"
-            | "SMALLINT"
-            | "INTEGER"
-            | "BIGINT"
-            | "HUGEINT"
-            | "UTINYINT"
-            | "USMALLINT"
-            | "UINTEGER"
-            | "UBIGINT"
-            | "UHUGEINT"
-            | "FLOAT"
-            | "DOUBLE"
-            | "REAL"
-            | "DECIMAL"
-            | "NUMERIC"
-    )
 }
 
 /// `1234` → `1,234`.
@@ -190,14 +167,6 @@ mod tests {
             cell_full(&Cell::Nested(serde_json::json!({"a": 1}))),
             "{\n  \"a\": 1\n}"
         );
-    }
-
-    #[test]
-    fn numeric_types_include_parameterised_decimals() {
-        assert!(is_numeric_type("DECIMAL(10,2)"));
-        assert!(is_numeric_type("BIGINT"));
-        assert!(!is_numeric_type("VARCHAR"));
-        assert!(!is_numeric_type("INTEGER[]"));
     }
 
     #[test]

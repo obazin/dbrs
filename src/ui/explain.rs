@@ -1,6 +1,6 @@
 //! The Explain tab: a plan as a tree, a line for each step with a bar: its
 //! own time, then that of the steps below it. A plan that was not measured
-//! has the rows DuckDB expects instead of a bar.
+//! has the rows the engine expects, when it says, instead of a bar.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -10,9 +10,9 @@ use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
 use super::{render_centered, render_error, render_waiting};
 use crate::application::{Application, Focus, Loadable};
+use crate::core::plan::{Plan, Step};
+use crate::core::runner::Slot;
 use crate::format;
-use crate::plan::{Plan, Step};
-use crate::runner::Slot;
 use crate::theme;
 
 const TIME_WIDTH: usize = 11;
@@ -20,10 +20,11 @@ const ROWS_WIDTH: usize = 16;
 
 /// Draws the plan; gives a line about the selected step.
 pub fn render(frame: &mut Frame, area: Rect, application: &Application) -> Option<Line<'static>> {
+    let engine = application.engine().name();
     let plan = match &application.plan {
         Loadable::Ready(plan) => plan,
         Loadable::Idle => {
-            render_centered(frame, area, invitation());
+            render_centered(frame, area, invitation(engine));
             return None;
         }
         Loadable::Loading => {
@@ -31,13 +32,13 @@ pub fn render(frame: &mut Frame, area: Rect, application: &Application) -> Optio
             return None;
         }
         Loadable::Failed(message) => {
-            render_error(frame, area, message);
+            render_error(frame, area, application.engine(), message);
             return None;
         }
     };
     let [heading_area, steps_area] =
         Layout::vertical([Constraint::Length(2), Constraint::Fill(1)]).areas(area);
-    frame.render_widget(Paragraph::new(heading(plan)), heading_area);
+    frame.render_widget(Paragraph::new(heading(plan, engine)), heading_area);
     let widths = Widths::of(usize::from(steps_area.width), plan.analyzed);
     let slowest = plan.slowest();
     let total = plan.total().as_secs_f64();
@@ -59,35 +60,41 @@ pub fn render(frame: &mut Frame, area: Rect, application: &Application) -> Optio
     selected.is_misestimated().then(|| {
         let expected = selected.estimated_rows.unwrap_or_default();
         let text = format!(
-            " ! DuckDB expected {} rows here ",
+            " ! {engine} expected {} rows here ",
             format::grouped_count(expected)
         );
         Line::styled(text, theme::key())
     })
 }
 
-fn invitation() -> Vec<Line<'static>> {
-    let key = |key: &'static str, action: &'static str| {
+fn invitation(engine: &str) -> Vec<Line<'static>> {
+    let key = |key: &'static str, action: String| {
         Line::from(vec![
             Span::styled(key, theme::key()),
             Span::styled(action, theme::muted()),
         ])
     };
     vec![
-        key("⏎", "  shows how DuckDB would run the SQL panel's query"),
-        key("a", "  runs it, and measures each step"),
+        key(
+            "⏎",
+            format!("  shows how {engine} would run the SQL panel's query"),
+        ),
+        key("a", "  runs it, and measures each step".to_string()),
     ]
 }
 
 /// What the columns are, and for a measured plan its time and what the bars
 /// mean.
-fn heading(plan: &Plan) -> Line<'static> {
+fn heading(plan: &Plan, engine: &str) -> Line<'static> {
     let steps = format::counted(plan.steps.len(), "step", "steps");
     if !plan.analyzed {
-        return Line::styled(
-            format!(" {steps} · the rows are DuckDB's estimate"),
-            theme::muted(),
-        );
+        let estimated = plan.steps.iter().any(|step| step.estimated_rows.is_some());
+        let note = if estimated {
+            format!(" · the rows are {engine}'s estimate")
+        } else {
+            String::new()
+        };
+        return Line::styled(format!(" {steps}{note}"), theme::muted());
     }
     let total = format::seconds(plan.total().as_secs_f64());
     Line::from(vec![

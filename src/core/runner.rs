@@ -13,8 +13,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::duckdb_cli::{CancelHandle, DuckdbCli, QueryError, RunningQuery};
-use crate::query_output::QueryOutput;
+use super::cli::{CancelHandle, DatabaseCli, QueryError, RunningQuery};
+use super::query_output::QueryOutput;
 
 /// What a query is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -51,7 +51,7 @@ struct Running {
 }
 
 pub struct Runner {
-    cli: Arc<DuckdbCli>,
+    cli: Arc<DatabaseCli>,
     sender: Sender<Ticketed>,
     receiver: Receiver<Ticketed>,
     running: HashMap<Slot, Running>,
@@ -59,7 +59,7 @@ pub struct Runner {
 }
 
 impl Runner {
-    pub fn new(cli: DuckdbCli) -> Runner {
+    pub fn new(cli: DatabaseCli) -> Runner {
         let (sender, receiver) = mpsc::channel();
         Runner {
             cli: Arc::new(cli),
@@ -70,7 +70,7 @@ impl Runner {
         }
     }
 
-    pub fn cli(&self) -> &DuckdbCli {
+    pub fn cli(&self) -> &DatabaseCli {
         &self.cli
     }
 
@@ -79,17 +79,17 @@ impl Runner {
         self.replace(slot, |cli| cli.start(&sql, row_limit));
     }
 
-    /// As [`Runner::submit`], for a statement whose output is one document
-    /// ([`DuckdbCli::start_document`]).
-    pub fn submit_document(&mut self, slot: Slot, sql: String) {
-        self.replace(slot, |cli| cli.start_document(&sql));
+    /// As [`Runner::submit`], for the plan of `sql`
+    /// ([`DatabaseCli::start_plan`]).
+    pub fn submit_plan(&mut self, slot: Slot, sql: &str, analyze: bool) {
+        self.replace(slot, |cli| cli.start_plan(sql, analyze));
     }
 
     /// Cancels what runs in `slot` and puts there the query `start` starts.
     fn replace(
         &mut self,
         slot: Slot,
-        start: impl FnOnce(&DuckdbCli) -> Result<RunningQuery, QueryError>,
+        start: impl FnOnce(&DatabaseCli) -> Result<RunningQuery, QueryError>,
     ) {
         self.cancel(slot);
         self.next_ticket += 1;

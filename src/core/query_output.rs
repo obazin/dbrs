@@ -1,4 +1,4 @@
-//! The results of a query, parsed from the duckdb CLI's `-json` output.
+//! The results of a query, parsed from the JSON a database's CLI prints.
 //!
 //! The CLI prints each statement's result as a JSON array with one row object
 //! per line: `[{"a":1},` … `{"a":2}]`, or `[]` when it has no rows. A string
@@ -115,9 +115,24 @@ pub enum Flow {
 /// several: past it the query fails rather than hold the row in memory.
 pub const MAX_ROW_BYTES: usize = 16 << 20;
 
+/// How a CLI writes its output, past what JSON says.
+#[derive(Debug, Clone, Copy)]
+pub struct Notation {
+    /// The CLI's name, for the messages.
+    pub program: &'static str,
+}
+
+impl Notation {
+    /// JSON and nothing else, from no CLI in particular.
+    pub const PLAIN: Notation = Notation {
+        program: "database",
+    };
+}
+
 /// Builds a [`QueryOutput`] from the CLI's output, one line at a time.
 #[derive(Debug)]
 pub struct OutputParser {
+    notation: Notation,
     output: QueryOutput,
     row_limit: usize,
     /// The output is one JSON document ([`OutputParser::document`]).
@@ -131,8 +146,9 @@ pub struct OutputParser {
 }
 
 impl OutputParser {
-    pub fn new(row_limit: usize) -> OutputParser {
+    pub fn new(notation: Notation, row_limit: usize) -> OutputParser {
         OutputParser {
+            notation,
             output: QueryOutput::default(),
             row_limit,
             as_document: false,
@@ -146,8 +162,8 @@ impl OutputParser {
     /// first JSON document of the output, whatever lines come before it. It
     /// gives one row, whose only column, `document`, holds the text, and stops
     /// there. A document is held to [`MAX_ROW_BYTES`], as a row is.
-    pub fn document() -> OutputParser {
-        let mut parser = OutputParser::new(1);
+    pub fn document(notation: Notation) -> OutputParser {
+        let mut parser = OutputParser::new(notation, 1);
         parser.as_document = true;
         parser
     }
@@ -164,7 +180,7 @@ impl OutputParser {
         if !self.inside_result {
             rest = rest
                 .strip_prefix('[')
-                .ok_or_else(|| unexpected_output(line))?;
+                .ok_or_else(|| self.unexpected_output(line))?;
             self.output.result_sets.push(ResultSet::default());
             self.inside_result = true;
             if rest == "]" {
@@ -207,7 +223,7 @@ impl OutputParser {
         let starting = self.row.is_empty();
         if starting {
             if !piece.trim_start().starts_with('{') {
-                return Err(unexpected_output(piece));
+                return Err(self.unexpected_output(piece));
             }
             // A row past the limit is not read at all, over however many lines.
             let full = self
@@ -241,7 +257,7 @@ impl OutputParser {
         match piece[end..].trim() {
             "]" => self.inside_result = false,
             "," | "" => {}
-            _ => return Err(unexpected_output(piece)),
+            _ => return Err(self.unexpected_output(piece)),
         }
         self.scanner = JsonScanner::default();
         if starting {
@@ -269,22 +285,26 @@ impl OutputParser {
     /// passing for a whole one.
     pub fn end(&self) -> Result<(), String> {
         if !self.row.is_empty() || self.inside_result {
-            return Err("the duckdb CLI's output stopped inside a result".to_string());
+            let program = self.notation.program;
+            return Err(format!(
+                "the {program} CLI's output stopped inside a result"
+            ));
         }
         Ok(())
     }
 
     fn add_row(&mut self, row_text: &str) -> Result<Flow, String> {
+        let program = self.notation.program;
         let result_set = self.output.result_sets.last_mut().ok_or_else(|| {
             format!(
-                "a row from the duckdb CLI outside a result: {}",
+                "a row from the {program} CLI outside a result: {}",
                 excerpt(row_text)
             )
         })?;
         let (json, non_finite) = strict_json(row_text);
         let pairs: RowPairs = serde_json::from_str(&json).map_err(|error| {
             format!(
-                "cannot read a row from the duckdb CLI ({error}): {}",
+                "cannot read a row from the {program} CLI ({error}): {}",
                 excerpt(row_text)
             )
         })?;
@@ -303,6 +323,14 @@ impl OutputParser {
         }
         result_set.rows.push(cells);
         Ok(Flow::Continue)
+    }
+
+    fn unexpected_output(&self, line: &str) -> String {
+        let program = self.notation.program;
+        format!(
+            "unexpected output from the {program} CLI: {}",
+            excerpt(line)
+        )
     }
 
     pub fn finish(self) -> QueryOutput {
@@ -498,10 +526,6 @@ impl<'de> Deserialize<'de> for RowPairs {
     }
 }
 
-fn unexpected_output(line: &str) -> String {
-    format!("unexpected output from the duckdb CLI: {}", excerpt(line))
-}
-
 /// The message of a query whose row is longer than [`MAX_ROW_BYTES`].
 pub fn row_too_long() -> String {
     format!(
@@ -524,7 +548,7 @@ fn excerpt(text: &str) -> Cow<'_, str> {
 
 /// Parses a whole output at once, without a row limit.
 pub fn parse_output(text: &str) -> Result<QueryOutput, String> {
-    let mut parser = OutputParser::new(usize::MAX);
+    let mut parser = OutputParser::new(Notation::PLAIN, usize::MAX);
     for line in text.lines() {
         parser.feed_line(line)?;
     }
@@ -538,7 +562,7 @@ mod tests {
 
     #[test]
     fn a_document_is_read_up_to_its_end_past_what_comes_before() {
-        let mut parser = OutputParser::document();
+        let mut parser = OutputParser::document(Notation::PLAIN);
         for line in ["┌─ Plan ─┐", "[", "  {\"name\": \"]}\"}"] {
             assert_eq!(parser.feed_line(line), Ok(Flow::Continue));
         }
@@ -551,7 +575,7 @@ mod tests {
 
     #[test]
     fn a_document_past_the_longest_row_is_refused() {
-        let mut parser = OutputParser::document();
+        let mut parser = OutputParser::document(Notation::PLAIN);
         let line = format!("[\"{}", "a".repeat(MAX_ROW_BYTES));
         assert!(parser.feed_line(&line).is_err());
     }
@@ -598,7 +622,7 @@ mod tests {
 
     #[test]
     fn the_row_limit_stops_at_the_first_row_past_it() {
-        let mut parser = OutputParser::new(2);
+        let mut parser = OutputParser::new(Notation::PLAIN, 2);
         assert_eq!(parser.feed_line("[{\"a\":1},").unwrap(), Flow::Continue);
         assert_eq!(parser.feed_line("{\"a\":2},").unwrap(), Flow::Continue);
         assert_eq!(parser.feed_line("{\"a\":3},").unwrap(), Flow::LimitReached);
@@ -609,7 +633,7 @@ mod tests {
 
     #[test]
     fn exactly_the_limit_is_not_truncated() {
-        let mut parser = OutputParser::new(2);
+        let mut parser = OutputParser::new(Notation::PLAIN, 2);
         parser.feed_line("[{\"a\":1},").unwrap();
         parser.feed_line("{\"a\":2}]").unwrap();
         assert!(!parser.finish().truncated);
@@ -735,7 +759,7 @@ mod tests {
 
     #[test]
     fn a_row_over_lines_longer_than_ddb_rs_reads_is_an_error() {
-        let mut parser = OutputParser::new(usize::MAX);
+        let mut parser = OutputParser::new(Notation::PLAIN, usize::MAX);
         parser.feed_line("[{\"j\":[").unwrap();
         let piece = format!("\"{}\",", "a".repeat(1 << 20));
         let refused = (0..17).find_map(|_| parser.feed_line(&piece).err());
@@ -750,7 +774,7 @@ mod tests {
         // `{"j":` then `"a…a"}`, joined by a newline: MAX_ROW_BYTES in all.
         let tail = MAX_ROW_BYTES - "{\"j\":".len() - 1 - "\"\"}".len();
         for (length, reads) in [(tail, true), (tail + 1, false)] {
-            let mut parser = OutputParser::new(usize::MAX);
+            let mut parser = OutputParser::new(Notation::PLAIN, usize::MAX);
             parser.feed_line("[{\"j\":").unwrap();
             let closing = format!("\"{}\"}}]", "a".repeat(length));
             assert_eq!(parser.feed_line(&closing).is_ok(), reads, "{length}");
@@ -758,14 +782,14 @@ mod tests {
         // A row still open after a first line of exactly that length.
         let open = format!("{{\"j\":[{}", " ".repeat(MAX_ROW_BYTES - "{\"j\":[".len()));
         for (line, reads) in [(open.clone(), true), (format!("{open} "), false)] {
-            let mut parser = OutputParser::new(usize::MAX);
+            let mut parser = OutputParser::new(Notation::PLAIN, usize::MAX);
             assert_eq!(parser.feed_line(&format!("[{line}")).is_ok(), reads);
         }
     }
 
     #[test]
     fn the_row_limit_stops_before_a_row_over_lines_is_read() {
-        let mut parser = OutputParser::new(1);
+        let mut parser = OutputParser::new(Notation::PLAIN, 1);
         parser.feed_line("[{\"a\":1},").unwrap();
         assert_eq!(parser.feed_line("{\"a\":{"), Ok(Flow::LimitReached));
         assert!(parser.finish().truncated);

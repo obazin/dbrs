@@ -1,9 +1,9 @@
 //! What a chart draws: which columns of the rows it takes, and the labels and
 //! numbers it reads from them.
 
+use crate::core::query_output::Cell;
 use crate::format;
 use crate::grid::Grid;
-use crate::query_output::Cell;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ChartKind {

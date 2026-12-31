@@ -8,7 +8,7 @@ The rules live in `.claude/rules/`, one file per topic, each stating what is man
 
 | Rule | Governs | Applies to |
 | --- | --- | --- |
-| [`read-only.md`](.claude/rules/read-only.md) | Every query through `DuckdbCli` and its read-only flags; quoting; bounded results; the reviewer | everywhere |
+| [`read-only.md`](.claude/rules/read-only.md) | Every query through `DatabaseCli` and its read-only flags; quoting; bounded results; the reviewer | everywhere |
 | [`quality-gates.md`](.claude/rules/quality-gates.md) | The checks a task passes before it is done; the pre-commit hook; the audit | everywhere |
 | [`documentation.md`](.claude/rules/documentation.md) | Docs describe the present; README.md kept current; no hard wrap | everywhere |
 | [`code-search.md`](.claude/rules/code-search.md) | ast-grep and the LSP over text search | everywhere |
@@ -18,7 +18,7 @@ The rules live in `.claude/rules/`, one file per topic, each stating what is man
 
 ## Workflows
 
-Skills in `.claude/skills/`: `/implement-issue <#number>` takes an issue from branch to reviewed, tested commits; `/audit` runs the deterministic audit and an unscored review; `/debug <symptom>` finds a bug's cause before fixing it under a failing test. The `duckdb-cli-reviewer` agent (`.claude/agents/`) reviews the read-only boundary after it changes.
+Skills in `.claude/skills/`: `/implement-issue <#number>` takes an issue from branch to reviewed, tested commits; `/audit` runs the deterministic audit and an unscored review; `/debug <symptom>` finds a bug's cause before fixing it under a failing test. The `database-cli-reviewer` agent (`.claude/agents/`) reviews the read-only boundary after it changes.
 
 ## Where the knowledge lives
 

@@ -7,10 +7,10 @@ use super::filters::Answer;
 use super::motion::Motion;
 use super::{Application, FilterBuilder, ReferenceList};
 use crate::chart::{Chart, ChartKind};
+use crate::core::query_output::Cell;
+use crate::core::runner::Slot;
 use crate::format;
 use crate::grid::GridColumn;
-use crate::query_output::Cell;
-use crate::runner::Slot;
 
 /// One line of the row popup.
 #[derive(Debug, Clone, PartialEq)]

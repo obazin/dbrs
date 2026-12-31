@@ -10,8 +10,9 @@ use clap::Parser;
 use crossterm::clipboard::CopyToClipboard;
 use crossterm::execute;
 use ddb_rs::application::{Application, Settings};
-use ddb_rs::catalog::{STARTUP_STATEMENT, Startup};
-use ddb_rs::duckdb_cli::DuckdbCli;
+use ddb_rs::core::cli::DatabaseCli;
+use ddb_rs::core::engine::Engine;
+use ddb_rs::duckdb::Duckdb;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 
@@ -55,14 +56,14 @@ fn run(arguments: Arguments) -> anyhow::Result<()> {
     if arguments.row_limit == 0 || arguments.page_size == 0 {
         bail!("--row-limit and --page-size take a number above zero");
     }
-    let cli = DuckdbCli::new(&arguments.duckdb, &arguments.database);
+    let cli = DatabaseCli::new(&Duckdb, &arguments.duckdb, &arguments.database);
     // Read the catalog before taking over the terminal: a missing CLI, a file
     // that is not a DuckDB database or one another process holds open fails
     // here, with DuckDB's own message.
     let output = cli
-        .run(STARTUP_STATEMENT, usize::MAX)
+        .run(&Duckdb.startup_statement(), usize::MAX)
         .with_context(|| format!("cannot open {}", arguments.database.display()))?;
-    let startup = Startup::from_output(&output).map_err(anyhow::Error::msg)?;
+    let startup = Duckdb.read_startup(&output).map_err(anyhow::Error::msg)?;
     let settings = Settings {
         row_limit: arguments.row_limit,
         page_size: arguments.page_size,

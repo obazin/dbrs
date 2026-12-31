@@ -5,10 +5,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use super::motion::Motion;
 use super::{Application, Focus, Loadable, Popup, Tab};
-use crate::catalog::{ForeignKey, RelationName};
-use crate::query_output::Cell;
-use crate::runner::Slot;
-use crate::sql::browse::{Browse, Condition, Operator, counts_statement};
+use crate::core::catalog::{ForeignKey, RelationName};
+use crate::core::engine::Engine;
+use crate::core::query_output::Cell;
+use crate::core::runner::Slot;
+use crate::core::sql::browse::{Browse, Condition, Operator, counts_statement};
 
 /// The rows that reference one row by one foreign key.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +52,7 @@ fn rows_with(
     relation: &RelationName,
     columns: &[String],
     values: &[Cell],
+    engine: &dyn Engine,
 ) -> Result<Browse, &'static str> {
     let mut browse = Browse::relation(relation.clone());
     browse.conditions = columns
@@ -62,7 +64,7 @@ fn rows_with(
                 operator: Operator::Equal,
                 value: Cell::Null,
             }),
-            value => Condition::equal_to(column, value),
+            value => Condition::equal_to(column, value, engine),
         })
         .collect::<Result<_, _>>()?;
     Ok(browse)
@@ -126,7 +128,12 @@ impl Application {
             self.refuse("this value is NULL: it references no row");
             return;
         }
-        match rows_with(&key.referenced, &key.referenced_columns, &values) {
+        match rows_with(
+            &key.referenced,
+            &key.referenced_columns,
+            &values,
+            self.engine(),
+        ) {
             Ok(browse) => self.open_rows(browse),
             Err(reason) => self.refuse(reason),
         }
@@ -153,7 +160,12 @@ impl Application {
             .into_iter()
             .filter_map(|foreign_key| {
                 let values = self.selected_values(&foreign_key.referenced_columns)?;
-                let rows = rows_with(&foreign_key.relation, &foreign_key.columns, &values);
+                let rows = rows_with(
+                    &foreign_key.relation,
+                    &foreign_key.columns,
+                    &values,
+                    self.engine(),
+                );
                 Some(ReferenceEntry {
                     browse: rows.ok()?,
                     foreign_key,

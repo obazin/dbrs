@@ -5,9 +5,9 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use super::keys::{Pending, Prefix};
 use super::{Application, Field, FilterBuilder, Loadable, Popup, Tab};
+use crate::core::sql::browse::{Browse, Condition, Source};
 use crate::format;
 use crate::grid::Grid;
-use crate::sql::browse::{Browse, Condition, Source};
 
 /// The rows of a relation, read a page at a time, or the result of a query.
 #[derive(Debug, Default)]
@@ -153,7 +153,7 @@ impl Application {
         let Some((column, cell)) = selected else {
             return;
         };
-        let condition = match Condition::equal_to(&column.name, cell) {
+        let condition = match Condition::equal_to(&column.name, cell, self.engine()) {
             Ok(condition) => condition,
             Err(reason) => {
                 self.refuse(format!("{reason}: filter with :where"));
@@ -182,7 +182,11 @@ impl Application {
         let (Some(browse), Some(grid)) = (self.browse(), self.results.grid.as_ref()) else {
             return;
         };
-        let builder = FilterBuilder::new(browse.conditions.clone(), &grid.columns);
+        let builder = FilterBuilder::new(
+            browse.conditions.clone(),
+            &grid.columns,
+            self.engine().operators(),
+        );
         self.popup = Some(Popup::Filters(builder));
     }
 

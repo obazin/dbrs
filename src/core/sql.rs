@@ -1,16 +1,15 @@
-//! The SQL ddb-rs writes: quoting, and the statements behind each view, those
-//! of the rows on screen in [`browse`].
+//! The SQL the engines have in common: quoting, and the statements of the rows
+//! on screen, in [`browse`].
 //!
 //! Every name comes from the database's own catalog, and is still quoted, so a
 //! table called `select` or `a"b` reads like any other.
 
 pub mod browse;
-pub mod statements;
 
-use crate::catalog::RelationName;
-use crate::query_output::Cell;
+use super::catalog::RelationName;
+use super::query_output::Cell;
 
-/// `name` as a DuckDB identifier: double-quoted, inner quotes doubled.
+/// `name` as an identifier: double-quoted, inner quotes doubled.
 pub fn quote_identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
@@ -30,7 +29,7 @@ pub fn qualified_name(relation: &RelationName) -> String {
 }
 
 /// `cell` as a SQL literal. A number goes bare; one that is not finite, and
-/// anything else the CLI prints as text, is quoted, and DuckDB casts it to
+/// anything else the CLI prints as text, is quoted, and the engine casts it to
 /// the type it is compared with.
 pub fn literal(cell: &Cell) -> String {
     match cell {
@@ -51,11 +50,6 @@ pub fn is_plain_number(text: &str) -> bool {
             .chars()
             .all(|character| character.is_ascii_digit() || "+-.eE".contains(character))
         && text.parse::<f64>().is_ok()
-}
-
-/// DuckDB's per-column statistics of a relation: it reads every row.
-pub fn summarize_statement(relation: &RelationName) -> String {
-    format!("SUMMARIZE {}", qualified_name(relation))
 }
 
 #[cfg(test)]

@@ -13,10 +13,10 @@ use super::{
     render_waiting, structure,
 };
 use crate::application::{Application, Focus, Loadable, Tab};
-use crate::catalog::RelationKind;
+use crate::core::catalog::RelationKind;
+use crate::core::runner::Slot;
+use crate::core::sql::browse::{Browse, SortDirection};
 use crate::format;
-use crate::runner::Slot;
-use crate::sql::browse::{Browse, SortDirection};
 use crate::theme;
 
 /// The widest a condition shows above the rows.
@@ -167,7 +167,7 @@ fn render_rows(
 pub(super) fn render_unread(frame: &mut Frame, area: Rect, application: &Application) -> bool {
     let results = &application.results;
     if let Some(error) = &results.error {
-        render_error(frame, area, error);
+        render_error(frame, area, application.engine(), error);
     } else if results.cancelled {
         let message = "cancelled: r reads the rows";
         render_centered(frame, area, vec![Line::styled(message, theme::muted())]);
@@ -237,6 +237,7 @@ fn render_summary(
         .map(|rows| format!(" (about {} rows)", format::grouped_count(rows)))
         .unwrap_or_default();
     let focused = application.focus == Focus::Results;
+    let engine = application.engine();
     match &mut application.summary {
         Loadable::Idle => {
             render_centered(frame, area, summary_invitation(name, &estimate));
@@ -248,7 +249,7 @@ fn render_summary(
             None
         }
         Loadable::Failed(message) => {
-            render_error(frame, area, message);
+            render_error(frame, area, engine, message);
             None
         }
         Loadable::Ready(grid) => {

@@ -1,12 +1,8 @@
 //! What the database holds: its schemas, tables and views, and for one of
-//! them its columns, constraints and indexes, read from DuckDB's catalog
-//! functions (`duckdb_tables()`, `duckdb_views()`, `duckdb_columns()`, …).
-//!
-//! Only the opened database counts: DuckDB's own `system` and `temp`
-//! databases, and its internal views, are left out.
+//! them its columns, constraints and indexes. Each engine writes the
+//! statements that read them, with results of the shape read here.
 
-use crate::query_output::{Cell, QueryOutput, ResultSet};
-use crate::sql::quote_literal;
+use super::query_output::{Cell, QueryOutput, ResultSet};
 
 /// A relation's schema and name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -42,12 +38,26 @@ impl RelationKind {
 pub struct Relation {
     pub name: RelationName,
     pub kind: RelationKind,
-    /// DuckDB's estimate, from its metadata; a view has none.
+    /// The engine's estimate; a view has none.
     pub estimated_rows: Option<u64>,
     pub column_count: u64,
-    /// The `CREATE` statement DuckDB keeps for it.
+    /// The `CREATE` statement the database keeps for it.
     pub definition: Option<String>,
     pub comment: Option<String>,
+}
+
+impl Relation {
+    /// A relation of which only the name and the kind are known.
+    pub fn new(name: RelationName, kind: RelationKind) -> Relation {
+        Relation {
+            name,
+            kind,
+            estimated_rows: None,
+            column_count: 0,
+            definition: None,
+            comment: None,
+        }
+    }
 }
 
 /// The tables and views of the opened database, sorted by schema, then kind
@@ -68,22 +78,6 @@ pub struct ForeignKey {
     pub referenced_columns: Vec<String>,
 }
 
-/// What the explorer reads once, at start: the CLI's version, the database's
-/// name, and its catalog. The foreign keys are read with every column of
-/// `duckdb_constraints()`, so that a CLI too old to name the table a key
-/// references gives no foreign key rather than an error.
-pub const STARTUP_STATEMENT: &str = "\
-SELECT version() AS version, current_database() AS database_name;
-SELECT schema_name, table_name AS relation_name, 'table' AS kind, estimated_size, column_count, sql, comment
-FROM duckdb_tables() WHERE database_name = current_database() AND NOT internal
-UNION ALL
-SELECT schema_name, view_name, 'view', NULL, column_count, sql, comment
-FROM duckdb_views() WHERE database_name = current_database() AND NOT internal
-ORDER BY schema_name, kind, relation_name;
-SELECT * FROM duckdb_constraints()
-WHERE database_name = current_database() AND constraint_type = 'FOREIGN KEY'
-ORDER BY schema_name, table_name, constraint_index;";
-
 /// The facts the explorer starts from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Startup {
@@ -93,6 +87,8 @@ pub struct Startup {
 }
 
 impl Startup {
+    /// Reads three results: the version and the database's name; the
+    /// relations; the foreign keys.
     pub fn from_output(output: &QueryOutput) -> Result<Startup, String> {
         let [about, relations, foreign_keys] = output.result_sets.as_slice() else {
             return Err(format!(
@@ -153,8 +149,8 @@ fn relations_from(result_set: &ResultSet) -> Vec<Relation> {
         .collect()
 }
 
-/// The foreign keys of `duckdb_constraints()`. DuckDB has none across
-/// schemas, so the referenced table is in the schema of the referencing one.
+/// The foreign keys. No engine has one across schemas, so the referenced
+/// table is in the schema of the referencing one.
 fn foreign_keys_from(result_set: &ResultSet) -> Vec<ForeignKey> {
     result_set
         .rows
@@ -238,6 +234,8 @@ impl Catalog {
 pub struct Column {
     pub name: String,
     pub data_type: String,
+    /// Its type holds numbers, which read right-aligned.
+    pub numeric: bool,
     pub nullable: bool,
     pub default: Option<String>,
     pub comment: Option<String>,
@@ -267,25 +265,13 @@ pub struct RelationDetails {
     pub indexes: Vec<Index>,
 }
 
-/// The columns, constraints (other than `NOT NULL`, shown on the columns)
-/// and indexes of a relation, as three statements.
-pub fn details_statement(relation: &RelationName) -> String {
-    let filter = format!(
-        "database_name = current_database() AND schema_name = {} AND table_name = {}",
-        quote_literal(&relation.schema),
-        quote_literal(&relation.name)
-    );
-    format!(
-        "SELECT column_name, data_type, is_nullable, column_default, comment FROM duckdb_columns() \
-         WHERE {filter} ORDER BY column_index;\n\
-         SELECT constraint_type, constraint_text, constraint_column_names FROM duckdb_constraints() \
-         WHERE {filter} AND constraint_type <> 'NOT NULL' ORDER BY constraint_index;\n\
-         SELECT index_name, is_unique, sql FROM duckdb_indexes() WHERE {filter} ORDER BY index_name;"
-    )
-}
-
 impl RelationDetails {
-    pub fn from_output(output: &QueryOutput) -> Result<RelationDetails, String> {
+    /// Reads three results: the columns; the constraints other than
+    /// `NOT NULL`, which shows on the columns; the indexes.
+    pub fn from_output(
+        output: &QueryOutput,
+        is_numeric_type: fn(&str) -> bool,
+    ) -> Result<RelationDetails, String> {
         let [columns, constraints, indexes] = output.result_sets.as_slice() else {
             return Err(format!(
                 "the details query gave {} results instead of 3",
@@ -301,15 +287,20 @@ impl RelationDetails {
             columns: columns
                 .rows
                 .iter()
-                .map(|row| Column {
-                    name: text(columns, row, "column_name").unwrap_or_default(),
-                    data_type: text(columns, row, "data_type").unwrap_or_default(),
-                    nullable: columns
-                        .cell(row, "is_nullable")
-                        .and_then(Cell::as_boolean)
-                        .unwrap_or(true),
-                    default: text(columns, row, "column_default"),
-                    comment: text(columns, row, "comment").filter(|comment| !comment.is_empty()),
+                .map(|row| {
+                    let data_type = text(columns, row, "data_type").unwrap_or_default();
+                    Column {
+                        name: text(columns, row, "column_name").unwrap_or_default(),
+                        numeric: is_numeric_type(&data_type),
+                        data_type,
+                        nullable: columns
+                            .cell(row, "is_nullable")
+                            .and_then(Cell::as_boolean)
+                            .unwrap_or(true),
+                        default: text(columns, row, "column_default"),
+                        comment: text(columns, row, "comment")
+                            .filter(|comment| !comment.is_empty()),
+                    }
                 })
                 .collect(),
             constraints: constraints
@@ -360,7 +351,7 @@ impl RelationDetails {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::query_output::parse_output;
+    use crate::core::query_output::parse_output;
 
     #[test]
     fn startup_reads_the_version_and_the_relations() {
@@ -407,23 +398,15 @@ mod tests {
              []\n",
         )
         .unwrap();
-        let details = RelationDetails::from_output(&output).unwrap();
+        let details =
+            RelationDetails::from_output(&output, |data_type| data_type == "INTEGER").unwrap();
         assert_eq!(details.columns.len(), 2);
         assert!(!details.columns[0].nullable);
+        assert!(details.columns[0].numeric && !details.columns[1].numeric);
         assert_eq!(details.columns[1].default.as_deref(), Some("'x'"));
         assert_eq!(details.columns[1].comment.as_deref(), Some("the name"));
         assert!(details.is_primary_key("id"));
         assert!(!details.is_primary_key("name"));
         assert!(details.indexes.is_empty());
-    }
-
-    #[test]
-    fn the_details_statement_quotes_the_names_as_literals() {
-        let statement = details_statement(&RelationName {
-            schema: "main".into(),
-            name: "it's".into(),
-        });
-        assert!(statement.contains("table_name = 'it''s'"));
-        assert_eq!(statement.matches(';').count(), 3);
     }
 }
