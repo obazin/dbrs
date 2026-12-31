@@ -3,6 +3,8 @@
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -15,11 +17,14 @@ use dbrs::core::cli::DatabaseCli;
 use dbrs::core::engine::Engine;
 use dbrs::core::password::Password;
 use dbrs::duckdb::{Duckdb, is_duckdb_file, is_encrypted, is_wrong_password};
+use dbrs::format::printable;
 use dbrs::password_prompt::{Answer, PasswordPrompt};
 use dbrs::sqlite::{Sqlite, is_sqlite_file};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use signal_hook::consts::{SIGINT, SIGTERM};
+use signal_hook::flag;
 
 /// Browse the tables, schema and data of a DuckDB or SQLite file, read-only.
 ///
@@ -52,13 +57,15 @@ fn main() -> ExitCode {
     match run(Arguments::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("dbrs: {error:#}");
+            // It can quote the name and the content of the file.
+            eprintln!("dbrs: {}", printable(&format!("{error:#}")));
             ExitCode::FAILURE
         }
     }
 }
 
 fn run(arguments: Arguments) -> anyhow::Result<()> {
+    let stop = stop_on_signals()?;
     if !arguments.database.is_file() {
         bail!("{} is not a file", arguments.database.display());
     }
@@ -72,11 +79,13 @@ fn run(arguments: Arguments) -> anyhow::Result<()> {
     } else {
         (&Duckdb, &arguments.duckdb)
     };
-    let cli = DatabaseCli::new(engine, executable, &arguments.database);
+    let cli =
+        DatabaseCli::new(engine, executable, &arguments.database).stopped_by(Arc::clone(&stop));
     let is_known = is_sqlite || is_duckdb_file(&arguments.database)?;
-    let (cli, startup) = open(cli)
+    let (cli, startup) = open(cli, &stop)
         .map_err(|error| {
-            if is_known {
+            // A file whose opening was stopped was not judged.
+            if is_known || stop.load(Ordering::SeqCst) {
                 error
             } else {
                 error.context(UNKNOWN_FILE)
@@ -90,22 +99,51 @@ fn run(arguments: Arguments) -> anyhow::Result<()> {
     let mut application = Application::new(cli, startup, settings);
 
     let mut terminal = ratatui::init();
-    let result = event_loop(&mut terminal, &mut application);
-    ratatui::restore();
+    let result = event_loop(&mut terminal, &mut application, &stop);
+    // The queries first: the terminal may be gone.
     application.shutdown();
+    ratatui::restore();
+    if stop.load(Ordering::SeqCst) {
+        bail!(STOPPED);
+    }
     result
+}
+
+const STOPPED: &str = "stopped by a signal";
+
+/// A flag that SIGINT and SIGTERM raise, so that dbrs ends by itself:
+/// its queries, each a process of its own, would outlive it otherwise, and the
+/// terminal would stay as the interface left it. A second one ends dbrs there
+/// and then.
+///
+/// SIGHUP is left alone: it comes when the terminal closes, to the queries too,
+/// and crossterm never returns from reading a terminal that is gone.
+fn stop_on_signals() -> io::Result<Arc<AtomicBool>> {
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [SIGINT, SIGTERM] {
+        flag::register_conditional_shutdown(signal, 1, Arc::clone(&stop))?;
+        flag::register(signal, Arc::clone(&stop))?;
+    }
+    Ok(stop)
 }
 
 /// Reads the catalog before taking over the terminal: a missing CLI, a file
 /// that is no database or one another process holds open fails here, with the
 /// database's own message. The password of an encrypted file is asked for first.
-fn open(cli: DatabaseCli) -> anyhow::Result<(DatabaseCli, Startup)> {
-    let read_catalog = |cli: &DatabaseCli| cli.run(&cli.engine().startup_statement(), usize::MAX);
+fn open(cli: DatabaseCli, stop: &AtomicBool) -> anyhow::Result<(DatabaseCli, Startup)> {
+    let read_catalog = |cli: &DatabaseCli| -> anyhow::Result<_> {
+        let result = cli.run(&cli.engine().startup_statement(), usize::MAX);
+        // Whatever the CLI said: a ^C reaches it too.
+        if stop.load(Ordering::SeqCst) {
+            bail!(STOPPED);
+        }
+        Ok(result)
+    };
     let (cli, output) = if is_encrypted(cli.database())? {
         let mut attempt = 1;
         loop {
-            let unlocked = cli.clone().with_password(ask_password()?);
-            match read_catalog(&unlocked) {
+            let unlocked = cli.clone().with_password(ask_password(stop)?);
+            match read_catalog(&unlocked)? {
                 Ok(output) => break (unlocked, output),
                 Err(error) if is_wrong_password(&error) && attempt < PASSWORD_ATTEMPTS => {
                     attempt += 1;
@@ -116,7 +154,7 @@ fn open(cli: DatabaseCli) -> anyhow::Result<(DatabaseCli, Startup)> {
             }
         }
     } else {
-        let output = read_catalog(&cli)?;
+        let output = read_catalog(&cli)??;
         (cli, output)
     };
     let startup = cli
@@ -134,16 +172,19 @@ const UNKNOWN_FILE: &str =
 const PASSWORD_ATTEMPTS: usize = 3;
 
 /// Asks for the password on the terminal, which shows none of what is typed.
-fn ask_password() -> anyhow::Result<Password> {
+fn ask_password(stop: &AtomicBool) -> anyhow::Result<Password> {
     if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
         bail!("it is encrypted, and its password can only be typed in a terminal");
     }
     eprint!("The file is encrypted. Password: ");
     let answer = {
         let _hidden = RawMode::enable()?;
-        read_password()
+        read_password(stop)
     };
     eprintln!();
+    if stop.load(Ordering::SeqCst) {
+        bail!(STOPPED);
+    }
     answer?.context("no password was given")
 }
 
@@ -165,10 +206,11 @@ impl Drop for RawMode {
 }
 
 /// Reads the keys up to a password, or `None` when it is given up.
-fn read_password() -> io::Result<Option<Password>> {
+fn read_password(stop: &AtomicBool) -> io::Result<Option<Password>> {
     let mut prompt = PasswordPrompt::default();
-    loop {
-        if let Event::Key(key) = event::read()?
+    while !stop.load(Ordering::SeqCst) {
+        if event::poll(Duration::from_millis(50))?
+            && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
         {
             match prompt.handle_key(key) {
@@ -178,10 +220,15 @@ fn read_password() -> io::Result<Option<Password>> {
             }
         }
     }
+    Ok(None)
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, application: &mut Application) -> anyhow::Result<()> {
-    while !application.should_quit {
+fn event_loop(
+    terminal: &mut DefaultTerminal,
+    application: &mut Application,
+    stop: &AtomicBool,
+) -> anyhow::Result<()> {
+    while !application.should_quit && !stop.load(Ordering::SeqCst) {
         terminal.draw(|frame| dbrs::ui::render(frame, application))?;
         if event::poll(Duration::from_millis(50))?
             && let Event::Key(key) = event::read()?

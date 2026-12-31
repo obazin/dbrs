@@ -24,6 +24,8 @@ serde = "1.0.229"
 # `preserve_order`: a nested STRUCT keeps its field order. `arbitrary_precision`:
 # a BIGINT past 2^53 keeps every digit the CLI printed.
 serde_json = { version = "1.0.157", features = ["preserve_order", "arbitrary_precision"] }
+# The signals that end dbrs, without `unsafe`: crossterm uses it too.
+signal-hook = { version = "0.3.18", default-features = false }
 unicode-width = "0.2.3"
 
 # dbrs calls no foreign code (README.md, "How it works"): the compiler holds it to that.

@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -644,4 +646,24 @@ fn a_copy_cannot_overwrite_the_opened_file_nor_write_beside_it() {
             "{sql}: {result:?}"
         );
     }
+}
+
+/// The catalog is read before the interface is there to cancel it.
+#[test]
+fn a_run_ends_when_its_flag_is_raised() {
+    let fixture = fixture();
+    let stop = Arc::new(AtomicBool::new(false));
+    let raise = Arc::clone(&stop);
+    let raising = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        raise.store(true, Ordering::SeqCst);
+    });
+    let started = Instant::now();
+    let result = cli(&fixture).stopped_by(stop).run(
+        "SELECT count(*) FROM range(100000000000) a WHERE hash(a.range) = 1",
+        10,
+    );
+    raising.join().unwrap();
+    assert_eq!(result, Err(QueryError::Cancelled));
+    assert!(started.elapsed() < Duration::from_secs(5));
 }

@@ -15,6 +15,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -56,6 +57,7 @@ pub struct DatabaseCli {
     executable: PathBuf,
     database: PathBuf,
     password: Option<Password>,
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl DatabaseCli {
@@ -69,6 +71,16 @@ impl DatabaseCli {
             executable: executable.into(),
             database: database.into(),
             password: None,
+            stop: None,
+        }
+    }
+
+    /// The same CLI, whose [`DatabaseCli::run`] is cancelled once `stop` is
+    /// true.
+    pub fn stopped_by(self, stop: Arc<AtomicBool>) -> DatabaseCli {
+        DatabaseCli {
+            stop: Some(stop),
+            ..self
         }
     }
 
@@ -200,9 +212,30 @@ impl DatabaseCli {
 
     /// Runs `sql` to the end on this thread.
     pub fn run(&self, sql: &str, row_limit: usize) -> Result<QueryOutput, QueryError> {
-        self.start(sql, row_limit)?.finish()
+        let query = self.start(sql, row_limit)?;
+        let Some(stop) = &self.stop else {
+            return query.finish();
+        };
+        let cancel = query.cancel_handle();
+        // Dropped once the query has ended, which ends the watch.
+        let (running, ended) = mpsc::channel::<()>();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                while ended.recv_timeout(STOP_WATCH) == Err(RecvTimeoutError::Timeout) {
+                    if stop.load(Ordering::SeqCst) {
+                        cancel.cancel();
+                        return;
+                    }
+                }
+            });
+            let _running = running;
+            query.finish()
+        })
     }
 }
+
+/// How often a run looks at the flag that stops it.
+const STOP_WATCH: Duration = Duration::from_millis(20);
 
 /// The most of the CLI's error message dbrs keeps.
 const MAX_MESSAGE_BYTES: usize = 64 << 10;

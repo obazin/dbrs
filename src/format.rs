@@ -161,6 +161,21 @@ pub fn compact_number(number: f64) -> String {
     }
 }
 
+/// `text` to print outside the interface, such as an error that quotes a file:
+/// its lines stay, and a mark takes the place of a character that would steer
+/// the terminal or turn the reading order around.
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .map(|character| match character {
+            '\n' => '\n',
+            '\u{061C}' | '\u{200E}' | '\u{200F}' => '·',
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => '·',
+            other if other.is_control() => '·',
+            other => other,
+        })
+        .collect()
+}
+
 /// The width `text` takes in a terminal.
 pub fn width(text: &str) -> usize {
     UnicodeWidthStr::width(text)
@@ -260,6 +275,14 @@ mod tests {
         assert_eq!(truncate("abcdef", 4), "abc…");
         assert_eq!(truncate("日本語", 4), "日…");
         assert_eq!(truncate("abc", 0), "");
+    }
+
+    #[test]
+    fn a_printed_text_cannot_steer_the_terminal() {
+        assert_eq!(
+            printable("a\nb\u{1b}]0;x\u{7}\u{9d}\u{202e}c\r\u{2067}é"),
+            "a\nb·]0;x···c··é"
+        );
     }
 
     /// A character can be wider with what follows it than alone.
