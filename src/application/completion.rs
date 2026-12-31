@@ -6,13 +6,15 @@
 
 use std::time::Duration;
 
-use super::{Application, Loadable, StatusKind};
+use super::{Application, Loadable, Outcome, Popup, StatusKind};
 use crate::catalog::RelationDetails;
 use crate::duckdb_cli::QueryError;
 use crate::format;
 use crate::grid::Grid;
+use crate::plan::Plan;
 use crate::query_output::{QueryOutput, ResultSet};
 use crate::runner::{Completion, Slot};
+use crate::sql::browse::Browse;
 
 impl Application {
     pub(super) fn apply(&mut self, completion: Completion) {
@@ -31,20 +33,37 @@ impl Application {
         };
         match slot {
             Slot::Details => self.apply_details(&output),
+            Slot::Rows => self.apply_rows(output, elapsed),
             Slot::Count => self.apply_count(&output),
-            Slot::Page => self.apply_page(output, elapsed),
             Slot::Summary => self.apply_summary(&output, elapsed),
-            Slot::Query => self.apply_query(output, elapsed),
+            Slot::Plan => self.apply_plan(&output, elapsed),
+            Slot::References => self.apply_references(&output),
         }
+    }
+
+    /// The structure of the current relation, when the rows on screen are
+    /// its own: a query's columns can share a name and not be the same.
+    fn details_of_rows(&self) -> Option<&RelationDetails> {
+        let rows = self.browse().and_then(Browse::relation_name)?;
+        let current = &self.current_relation()?.name;
+        self.details.ready().filter(|_| rows == current)
     }
 
     fn apply_details(&mut self, output: &QueryOutput) {
         match RelationDetails::from_output(output) {
             Ok(details) => {
-                if let Some(grid) = self.data.grid.as_mut() {
-                    grid.apply_details(&details);
-                }
                 self.details = Loadable::Ready(details);
+                let Some(details) = self.details_of_rows().cloned() else {
+                    return;
+                };
+                match self.results.grid.as_mut() {
+                    // Rows that came first, and were none, named no columns.
+                    Some(grid) if grid.columns.is_empty() => {
+                        self.results.grid = Some(self.first_grid(ResultSet::default()));
+                    }
+                    Some(grid) => grid.apply_details(&details),
+                    None => {}
+                }
             }
             Err(message) => self.apply_error(Slot::Details, message),
         }
@@ -55,60 +74,70 @@ impl Application {
             .last()
             .and_then(|set| set.rows.first().and_then(|row| set.cell(row, "row_count")))
             .and_then(|cell| cell.as_unsigned());
-        self.count = match count {
+        self.results.count = match count {
             Some(count) => Loadable::Ready(count),
             None => Loadable::Failed("no count".into()),
         };
     }
 
-    /// A page of the Data view: the first replaces the grid, the next ones
-    /// extend it.
-    fn apply_page(&mut self, output: QueryOutput, elapsed: Duration) {
-        let offset = self.data.loading_offset.take().unwrap_or(0);
+    /// Rows of the statement on screen: the first ones replace the grid, the
+    /// next ones extend it.
+    fn apply_rows(&mut self, output: QueryOutput, elapsed: Duration) {
+        let offset = self.results.loading_offset.take().unwrap_or(0);
+        let paged = self.browse().and_then(Browse::relation_name).is_some();
+        self.results.result_count = output.result_sets.len();
+        self.results.truncated = output.truncated;
+        self.results.elapsed = Some(elapsed);
         let set = output.result_sets.into_iter().last().unwrap_or_default();
-        self.data.exhausted = set.rows.len() < self.settings.page_size;
-        match (offset, self.data.grid.as_mut()) {
-            (0, _) | (_, None) => self.data.grid = Some(self.first_page_grid(set)),
+        self.results.exhausted =
+            !paged || output.truncated || set.rows.len() < self.settings.page_size;
+        match (offset, self.results.grid.as_mut()) {
+            (0, _) | (_, None) => self.results.grid = Some(self.first_grid(set)),
             (_, Some(grid)) => grid.append(set.rows),
         }
-        let loaded = self.data.grid.as_ref().map_or(0, |grid| grid.rows.len());
-        self.set_status(
-            StatusKind::Information,
-            format!(
-                "{} rows loaded · {}",
-                format::grouped_count(loaded as u64),
-                format::duration(elapsed)
-            ),
-        );
+        let loaded = self.results.grid.as_ref().map_or(0, |grid| grid.rows.len());
+        self.finish_in_history(Outcome::Rows {
+            count: loaded,
+            elapsed,
+        });
+        let rows = format::grouped_count(loaded as u64);
+        let elapsed = format::duration(elapsed);
+        self.inform(match (paged, self.results.truncated) {
+            (true, _) => format!("{rows} rows loaded · {elapsed}"),
+            (false, true) => format!("first {rows} rows · {elapsed}"),
+            (false, false) => format!("{rows} rows · {elapsed}"),
+        });
     }
 
-    /// The grid of a first page. An empty relation still shows its columns,
-    /// named from the schema; the selected column survives a new sort.
-    fn first_page_grid(&self, set: ResultSet) -> Grid {
+    /// The grid of the first rows. A relation without rows still shows its
+    /// columns, named from its structure, and a filter that lets nothing
+    /// through leaves those that were there. The columns keep the layout they
+    /// had before a new sort or filter.
+    fn first_grid(&self, set: ResultSet) -> Grid {
+        let previous = self.results.grid.as_ref();
         let mut grid = if set.columns.is_empty() {
-            let names = self
-                .details
-                .ready()
-                .map(|details| {
-                    details
-                        .columns
-                        .iter()
-                        .map(|column| column.name.clone())
-                        .collect()
-                })
-                .unwrap_or_default();
-            Grid::new(names, Vec::new())
+            let from_details = self.details_of_rows().map(|details| {
+                let names = details.columns.iter().map(|column| column.name.clone());
+                names.collect::<Vec<_>>()
+            });
+            let from_before =
+                previous.filter(|_| self.browse().is_some_and(|browse| !browse.is_whole()));
+            let names = from_details.or(from_before.map(|grid| {
+                let names = grid.columns.iter().map(|column| column.name.clone());
+                names.collect()
+            }));
+            Grid::new(names.unwrap_or_default(), Vec::new())
         } else {
             Grid::new(set.columns, set.rows)
         };
-        if let Some(details) = self.details.ready() {
+        if let Some(details) = self.details_of_rows() {
             grid.apply_details(details);
         }
-        if let Some(sort) = &self.data.sort {
+        for sort in self.browse().iter().flat_map(|browse| &browse.sorts) {
             grid.make_room_for_sort_mark(&sort.column);
         }
-        if let Some(previous) = self.data.grid.as_ref() {
-            grid.selected_column = previous.selected_column;
+        if let Some(previous) = previous {
+            grid.keep_layout_of(previous);
         }
         grid
     }
@@ -116,28 +145,33 @@ impl Application {
     fn apply_summary(&mut self, output: &QueryOutput, elapsed: Duration) {
         let grid = output.last().map(Grid::from_result_set).unwrap_or_default();
         self.summary = Loadable::Ready(grid);
-        self.set_status(
-            StatusKind::Information,
-            format!("summarized · {}", format::duration(elapsed)),
-        );
+        self.inform(format!("summarized · {}", format::duration(elapsed)));
     }
 
-    fn apply_query(&mut self, output: QueryOutput, elapsed: Duration) {
-        self.query.result_count = output.result_sets.len();
-        self.query.truncated = output.truncated;
-        self.query.elapsed = Some(elapsed);
-        let grid = output.last().map(Grid::from_result_set).unwrap_or_default();
-        let rows = format::grouped_count(grid.rows.len() as u64);
-        self.query.result = Loadable::Ready(grid);
-        let elapsed = format::duration(elapsed);
-        let text = if output.result_sets.is_empty() {
-            format!("ran · no result · {elapsed}")
-        } else if output.truncated {
-            format!("first {rows} rows · {elapsed}")
-        } else {
-            format!("{rows} rows · {elapsed}")
+    fn apply_plan(&mut self, output: &QueryOutput, elapsed: Duration) {
+        match Plan::from_output(output) {
+            Ok(plan) => {
+                self.plan = Loadable::Ready(plan);
+                self.inform(format!("explained · {}", format::duration(elapsed)));
+            }
+            Err(message) => self.apply_error(Slot::Plan, message),
+        }
+    }
+
+    /// The counts of the rows behind each entry of the references popup.
+    fn apply_references(&mut self, output: &QueryOutput) {
+        let (Some(set), Some(Popup::References(list))) = (output.last(), self.popup.as_mut())
+        else {
+            return;
         };
-        self.set_status(StatusKind::Information, text);
+        for row in &set.rows {
+            let number = |name| set.cell(row, name).and_then(|cell| cell.as_unsigned());
+            if let (Some(position), Some(count)) = (number("position"), number("row_count"))
+                && let Some(entry) = list.entries.get_mut(position as usize)
+            {
+                entry.rows = Loadable::Ready(count);
+            }
+        }
     }
 
     /// A failed query: its view shows the whole message, the status line its
@@ -146,14 +180,68 @@ impl Application {
         let first_line = message.lines().next().unwrap_or_default().to_string();
         match slot {
             Slot::Details => self.details = Loadable::Failed(message),
-            Slot::Count => self.count = Loadable::Failed(message),
-            Slot::Page => {
-                self.data.loading_offset = None;
-                self.data.error = Some(message);
+            Slot::Count => self.results.count = Loadable::Failed(message),
+            Slot::Rows => {
+                if self.results.loading_offset.take() == Some(0) {
+                    self.results.exhausted = true;
+                }
+                self.results.error = Some(message);
+                self.finish_in_history(Outcome::Failed);
             }
             Slot::Summary => self.summary = Loadable::Failed(message),
-            Slot::Query => self.query.result = Loadable::Failed(message),
+            Slot::Plan => self.plan = Loadable::Failed(message),
+            Slot::References => {
+                if let Some(Popup::References(list)) = self.popup.as_mut() {
+                    for entry in &mut list.entries {
+                        entry.rows = Loadable::Failed(message.clone());
+                    }
+                }
+            }
         }
         self.set_status(StatusKind::Error, first_line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::Settings;
+    use crate::catalog::Startup;
+    use crate::duckdb_cli::DuckdbCli;
+    use crate::query_output::parse_output;
+
+    /// Gives `application` the answer `output` in `slot`.
+    fn answer(application: &mut Application, slot: Slot, output: &str) {
+        application.apply(Completion {
+            slot,
+            elapsed: Duration::ZERO,
+            result: Ok(parse_output(output).unwrap()),
+        });
+    }
+
+    #[test]
+    fn an_empty_relation_has_its_columns_whichever_answer_comes_first() {
+        let startup = "[{\"version\":\"v1\",\"database_name\":\"shop\"}]\n\
+             [{\"schema_name\":\"main\",\"relation_name\":\"empty\",\"kind\":\"table\"}]\n[]\n";
+        let details = "[{\"column_name\":\"id\",\"data_type\":\"INTEGER\"}]\n[]\n[]\n";
+        let rows_first = [(Slot::Rows, "[]\n"), (Slot::Details, details)];
+        let details_first = [rows_first[1], rows_first[0]];
+        for answers in [rows_first, details_first] {
+            let settings = Settings {
+                row_limit: 10,
+                page_size: 10,
+            };
+            let mut application = Application::new(
+                DuckdbCli::new("/nonexistent/duckdb", "/nonexistent/file"),
+                Startup::from_output(&parse_output(startup).unwrap()).unwrap(),
+                settings,
+            );
+            for (slot, output) in answers {
+                answer(&mut application, slot, output);
+            }
+            let grid = application.results.grid.unwrap();
+            assert_eq!(grid.columns.len(), 1, "{:?} came first", answers[0].0);
+            assert_eq!(grid.columns[0].data_type.as_deref(), Some("INTEGER"));
+        }
     }
 }

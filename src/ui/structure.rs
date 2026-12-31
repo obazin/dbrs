@@ -1,4 +1,4 @@
-//! The Schema tab: the relation's columns, its constraints and indexes, and
+//! The Structure tab: the relation's columns, its constraints and indexes, and
 //! the `CREATE` statement DuckDB keeps for it.
 
 use ratatui::Frame;
@@ -7,6 +7,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
 
+use super::highlight::highlight_sql;
 use super::{render_error, render_waiting};
 use crate::application::{Application, Focus, Loadable};
 use crate::catalog::{Column, Relation, RelationDetails};
@@ -29,7 +30,7 @@ pub fn render(frame: &mut Frame, area: Rect, application: &Application) {
                 frame,
                 area,
                 application,
-                "reading the schema",
+                "reading the structure",
                 Slot::Details,
             );
             return;
@@ -53,8 +54,8 @@ pub fn render(frame: &mut Frame, area: Rect, application: &Application) {
     ])
     .areas(area);
 
-    let table = columns_table(details, application.focus == Focus::Main);
-    let mut state = TableState::default().with_selected(Some(application.schema_selected));
+    let table = columns_table(details, application.focus == Focus::Results);
+    let mut state = TableState::default().with_selected(Some(application.structure_selected));
     frame.render_stateful_widget(table, columns_area, &mut state);
 
     if !notes.is_empty() {
@@ -148,9 +149,7 @@ fn columns_table(details: &RelationDetails, focused: bool) -> Table<'static> {
         .columns
         .iter()
         .enumerate()
-        .map(|(position, column)| {
-            column_row(position, column, details.is_primary_key(&column.name))
-        })
+        .map(|(position, column)| column_row(position, column, details))
         .collect();
     Table::new(
         rows,
@@ -173,8 +172,14 @@ fn columns_table(details: &RelationDetails, focused: bool) -> Table<'static> {
     })
 }
 
-fn column_row(position: usize, column: &Column, primary_key: bool) -> Row<'static> {
-    let key = if primary_key { "◆" } else { "" };
+fn column_row(position: usize, column: &Column, details: &RelationDetails) -> Row<'static> {
+    let key = if details.is_primary_key(&column.name) {
+        "◆"
+    } else if details.is_foreign_key(&column.name) {
+        "→"
+    } else {
+        ""
+    };
     let type_style = if format::is_numeric_type(&column.data_type) {
         Style::new().fg(theme::NUMBER)
     } else {
@@ -199,132 +204,4 @@ fn column_row(position: usize, column: &Column, primary_key: bool) -> Row<'stati
             theme::muted().add_modifier(Modifier::ITALIC),
         )),
     ])
-}
-
-const KEYWORDS: &[&str] = &[
-    "CREATE",
-    "TABLE",
-    "VIEW",
-    "AS",
-    "SELECT",
-    "FROM",
-    "WHERE",
-    "JOIN",
-    "LEFT",
-    "RIGHT",
-    "INNER",
-    "OUTER",
-    "ON",
-    "GROUP",
-    "BY",
-    "ORDER",
-    "HAVING",
-    "LIMIT",
-    "UNION",
-    "ALL",
-    "DISTINCT",
-    "PRIMARY",
-    "KEY",
-    "FOREIGN",
-    "REFERENCES",
-    "UNIQUE",
-    "NOT",
-    "NULL",
-    "DEFAULT",
-    "CHECK",
-    "AND",
-    "OR",
-    "IN",
-    "IS",
-    "CASE",
-    "WHEN",
-    "THEN",
-    "ELSE",
-    "END",
-    "WITH",
-    "INDEX",
-    "CAST",
-    "OVER",
-    "PARTITION",
-    "USING",
-    "DESC",
-    "ASC",
-    "GENERATED",
-    "ALWAYS",
-    "VIRTUAL",
-    "STORED",
-    "COLLATE",
-    "TEMPORARY",
-    "REPLACE",
-    "IF",
-    "EXISTS",
-];
-
-/// A light SQL highlighter: keywords, string literals and numbers.
-fn highlight_sql(sql: &str) -> Vec<Line<'static>> {
-    sql.lines().map(highlight_line).collect()
-}
-
-fn highlight_line(line: &str) -> Line<'static> {
-    let mut spans = Vec::new();
-    let mut characters = line.char_indices().peekable();
-    while let Some((start, character)) = characters.next() {
-        if character == '\'' {
-            let mut end = line.len();
-            for (position, next) in characters.by_ref() {
-                if next == '\'' {
-                    end = position + 1;
-                    break;
-                }
-            }
-            spans.push(Span::styled(
-                line[start..end].to_string(),
-                Style::new().fg(theme::NESTED),
-            ));
-        } else if character.is_alphanumeric() || character == '_' {
-            let mut end = start + character.len_utf8();
-            while let Some((position, next)) = characters.peek().copied() {
-                if next.is_alphanumeric() || next == '_' {
-                    end = position + next.len_utf8();
-                    characters.next();
-                } else {
-                    break;
-                }
-            }
-            let word = &line[start..end];
-            let style = if KEYWORDS.contains(&word.to_uppercase().as_str()) {
-                Style::new().fg(theme::ACCENT)
-            } else if word.chars().all(|digit| digit.is_ascii_digit()) {
-                Style::new().fg(theme::NUMBER)
-            } else {
-                Style::new()
-            };
-            spans.push(Span::styled(word.to_string(), style));
-        } else {
-            spans.push(Span::raw(character.to_string()));
-        }
-    }
-    Line::from(spans)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keywords_strings_and_names_split_apart() {
-        let line = highlight_line("CREATE TABLE t(name VARCHAR DEFAULT('x y'));");
-        let words: Vec<String> = line
-            .spans
-            .iter()
-            .map(|span| span.content.to_string())
-            .collect();
-        assert_eq!(
-            words.concat(),
-            "CREATE TABLE t(name VARCHAR DEFAULT('x y'));"
-        );
-        assert!(words.contains(&"'x y'".to_string()));
-        let create = &line.spans[0];
-        assert_eq!(create.style.fg, Some(theme::ACCENT));
-    }
 }

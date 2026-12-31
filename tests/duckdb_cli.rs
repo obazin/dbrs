@@ -13,8 +13,7 @@ use ddb_rs::duckdb_cli::{DuckdbCli, QueryError};
 use ddb_rs::plan::{Plan, explain_statement};
 use ddb_rs::query_output::Cell;
 use ddb_rs::runner::{Runner, Slot};
-use ddb_rs::sql::browse::{Browse, Condition, Operator};
-use ddb_rs::sql::{self, Sort, SortDirection};
+use ddb_rs::sql::browse::{Browse, Condition, Operator, Sort, SortDirection};
 use support::{duckdb_executable, fixture};
 
 fn cli(fixture: &support::Fixture) -> DuckdbCli {
@@ -110,7 +109,10 @@ fn an_oddly_named_relation_reads_like_any_other() {
         name: "odd \"name\"".into(),
     };
     let output = cli(&fixture)
-        .run(&sql::page_statement(&relation, None, 10, 0), usize::MAX)
+        .run(
+            &Browse::relation(relation).page_statement(RelationKind::Table, 10, 0),
+            usize::MAX,
+        )
         .unwrap();
     let rows = &output.last().unwrap().rows;
     assert_eq!(rows[0][0], Cell::Text("two\nlines".into()));
@@ -125,9 +127,11 @@ fn a_sorted_page_comes_in_order() {
         column: "stock".into(),
         direction: SortDirection::Descending,
     };
+    let mut browse = Browse::relation(products());
+    browse.sorts.push(sort);
     let output = cli(&fixture)
         .run(
-            &sql::page_statement(&products(), Some(&sort), 5, 0),
+            &browse.page_statement(RelationKind::Table, 5, 0),
             usize::MAX,
         )
         .unwrap();
@@ -245,11 +249,11 @@ fn the_runner_keeps_only_the_latest_query_of_a_slot() {
     let fixture = fixture();
     let mut runner = Runner::new(cli(&fixture));
     runner.submit(
-        Slot::Query,
+        Slot::Rows,
         "SELECT count(*) FROM range(100000000000) a".into(),
         usize::MAX,
     );
-    runner.submit(Slot::Query, "SELECT 42 AS answer".into(), usize::MAX);
+    runner.submit(Slot::Rows, "SELECT 42 AS answer".into(), usize::MAX);
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut completions = Vec::new();
     while runner.any_running() && Instant::now() < deadline {
@@ -485,29 +489,6 @@ fn a_row_of_exactly_the_longest_length_reads_and_one_byte_more_does_not() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn dropping_the_runner_kills_its_queries() {
-    use std::io::Read;
-
-    let fixture = fixture();
-    let pipe = fixture.folder().join("alive");
-    // The pipe closes when the process ends: at once, or after its sleep.
-    let script = format!("mkfifo '{0}'; exec 3> '{0}'; exec sleep 20", pipe.display());
-    let mut runner = Runner::new(stand_in_cli(&fixture, &script));
-    runner.submit(Slot::Query, "SELECT 1".into(), 1);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !pipe.exists() {
-        assert!(Instant::now() < deadline, "the query never started");
-        thread::sleep(Duration::from_millis(5));
-    }
-    let mut alive = std::fs::File::open(&pipe).unwrap();
-    let dropped = Instant::now();
-    drop(runner);
-    alive.read_to_end(&mut Vec::new()).unwrap();
-    assert!(dropped.elapsed() < Duration::from_secs(10), "it lived on");
-}
-
 #[test]
 fn a_filtered_page_and_its_count_agree_on_awkward_values() {
     let fixture = fixture();
@@ -565,6 +546,29 @@ fn the_statements_after_an_explained_one_are_not_read() {
         .unwrap();
     assert_eq!(output.last().unwrap().rows.len(), 1);
     assert!(!Plan::from_output(&output).unwrap().steps.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn dropping_the_runner_kills_its_queries() {
+    use std::io::Read;
+
+    let fixture = fixture();
+    let pipe = fixture.folder().join("alive");
+    // The pipe closes when the process ends: at once, or after its sleep.
+    let script = format!("mkfifo '{0}'; exec 3> '{0}'; exec sleep 20", pipe.display());
+    let mut runner = Runner::new(stand_in_cli(&fixture, &script));
+    runner.submit(Slot::Rows, "SELECT 1".into(), 1);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !pipe.exists() {
+        assert!(Instant::now() < deadline, "the query never started");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut alive = std::fs::File::open(&pipe).unwrap();
+    let dropped = Instant::now();
+    drop(runner);
+    alive.read_to_end(&mut Vec::new()).unwrap();
+    assert!(dropped.elapsed() < Duration::from_secs(10), "it lived on");
 }
 
 #[test]

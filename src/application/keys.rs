@@ -1,408 +1,431 @@
-//! What each key does. [`Application::handle_key`] routes a key by what has
-//! it — a popup, the editor, the sidebar's filter, then the focused panel —
-//! and the main panel's keys by tab.
-
-use std::time::Instant;
+//! What each key does. [`Application::handle_key`] routes a key by the mode:
+//! a popup, a line being typed, the editor's insert mode, or normal mode,
+//! where a key can carry a count (`5j`) or follow a prefix (`gd`, `Ctrl+w +`)
+//! and what is not bound everywhere goes to the focused panel.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui_textarea::CursorMove;
 
-use super::{Application, Field, Focus, Loadable, Popup, Tab, editor};
-use crate::format;
-use crate::grid::Grid;
-use crate::query_output::Cell;
-use crate::sql::{self, Sort, SortDirection};
+use super::motion::Motion;
+use super::panels::Direction;
+use super::{Application, CommandLine, EditorMode, Focus, Mode, Popup, Tab};
 
-/// Rows left below the selection when the Data view asks for the next page.
-const PAGE_LOOKAHEAD: usize = 20;
-/// Rows a page key moves.
-const PAGE_STEP: isize = 20;
+/// The largest count that can be typed.
+const LARGEST_COUNT: usize = 999_999;
 
-impl Application {
-    pub fn handle_key(&mut self, key: KeyEvent) {
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        if control && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q')) {
-            self.should_quit = true;
-            return;
-        }
-        if self.popup.is_some() {
-            self.handle_popup_key(key);
-            return;
-        }
-        if self.focus == Focus::Editor {
-            self.handle_editor_key(key);
-            return;
-        }
-        if self.filtering {
-            self.handle_filter_key(key);
-            return;
-        }
-        match key.code {
-            KeyCode::Char('q') => self.should_quit = true,
-            KeyCode::Char('?') => self.popup = Some(Popup::Help),
-            KeyCode::Tab => self.cycle_focus(true),
-            KeyCode::BackTab => self.cycle_focus(false),
-            KeyCode::Char(digit @ '1'..='4') => {
-                let position = digit as usize - '1' as usize;
-                self.set_tab(Tab::ALL[position]);
+/// The first key of a sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prefix {
+    /// `g`
+    Go,
+    /// `z`
+    Columns,
+    /// `Ctrl+w`
+    Window,
+    /// `y` on the rows, which has copied the value already.
+    Copy,
+    /// `d`, `c` or `y` in the editor, with the count typed before it.
+    Operator(char, usize),
+}
+
+/// The keys of a sequence typed so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Pending {
+    pub count: Option<usize>,
+    pub prefix: Option<Prefix>,
+}
+
+impl Pending {
+    /// The keys as typed, for the status line.
+    pub fn text(&self) -> String {
+        let count = |count: Option<usize>| count.map(|count| count.to_string()).unwrap_or_default();
+        match self.prefix {
+            None => count(self.count),
+            Some(Prefix::Go) => count(self.count) + "g",
+            Some(Prefix::Columns) => count(self.count) + "z",
+            Some(Prefix::Window) => count(self.count) + "^w",
+            Some(Prefix::Copy) => count(self.count) + "y",
+            Some(Prefix::Operator(operator, times)) => {
+                let times = (times > 1).then_some(times);
+                format!("{}{operator}{}", count(times), count(self.count))
             }
-            KeyCode::Char(']') => {
-                self.set_tab(Tab::ALL[(self.tab.position() + 1) % Tab::ALL.len()])
-            }
-            KeyCode::Char('[') => {
-                self.set_tab(Tab::ALL[(self.tab.position() + Tab::ALL.len() - 1) % Tab::ALL.len()]);
-            }
-            KeyCode::F(5) => self.run_query_from_anywhere(),
-            KeyCode::Esc => {
-                if !self.cancel_visible() && self.focus == Focus::Sidebar && !self.filter.is_empty()
-                {
-                    self.set_filter(String::new());
-                }
-            }
-            _ => match self.focus {
-                Focus::Sidebar => self.handle_sidebar_key(key),
-                Focus::Main => self.handle_main_key(key),
-                Focus::Editor => {}
-            },
         }
     }
 
-    fn run_query_from_anywhere(&mut self) {
-        if self.tab != Tab::Query {
-            self.set_tab(Tab::Query);
-        }
-        self.run_query();
-    }
-
-    fn cycle_focus(&mut self, forward: bool) {
-        let order: &[Focus] = if self.tab == Tab::Query {
-            &[Focus::Sidebar, Focus::Editor, Focus::Main]
-        } else {
-            &[Focus::Sidebar, Focus::Main]
+    /// Adds a digit to the count, when `key` is one: a count never starts
+    /// with 0, which is a motion.
+    fn add_digit(&mut self, key: KeyEvent) -> bool {
+        let digits_are_counts = matches!(self.prefix, None | Some(Prefix::Operator(..)));
+        let KeyCode::Char(character) = key.code else {
+            return false;
         };
-        let position = order
-            .iter()
-            .position(|focus| *focus == self.focus)
-            .unwrap_or(0);
-        let next = if forward {
-            (position + 1) % order.len()
-        } else {
-            (position + order.len() - 1) % order.len()
+        let Some(digit) = character.to_digit(10) else {
+            return false;
         };
-        self.focus = order[next];
-    }
-
-    pub fn set_tab(&mut self, tab: Tab) {
-        self.tab = tab;
-        if tab == Tab::Query {
-            let empty = self
-                .query
-                .editor
-                .lines()
-                .iter()
-                .all(|line| line.trim().is_empty());
-            if empty && let Some(name) = self.current_name() {
-                let mut sample = editor(sql::sample_statement(&name).lines());
-                sample.move_cursor(CursorMove::Bottom);
-                sample.move_cursor(CursorMove::End);
-                self.query.editor = sample;
-            }
-            if self.focus == Focus::Main && !matches!(self.query.result, Loadable::Ready(_)) {
-                self.focus = Focus::Editor;
-            }
-        } else if self.focus == Focus::Editor {
-            self.focus = Focus::Main;
+        let plain = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if !digits_are_counts || !plain || (digit == 0 && self.count.is_none()) {
+            return false;
         }
-    }
-
-    fn handle_popup_key(&mut self, key: KeyEvent) {
-        if matches!(
-            key.code,
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter | KeyCode::Char('?')
-        ) {
-            self.popup = None;
-            return;
-        }
-        if let Some(Popup::Row { scroll, .. }) = &mut self.popup {
-            *scroll = match key.code {
-                KeyCode::Char('j') | KeyCode::Down => scroll.saturating_add(1),
-                KeyCode::Char('k') | KeyCode::Up => scroll.saturating_sub(1),
-                KeyCode::PageDown => scroll.saturating_add(10),
-                KeyCode::PageUp => scroll.saturating_sub(10),
-                KeyCode::Char('g') | KeyCode::Home => 0,
-                _ => *scroll,
-            };
-        }
-    }
-
-    fn handle_editor_key(&mut self, key: KeyEvent) {
-        let alternate = key.modifiers.contains(KeyModifiers::ALT);
-        match key.code {
-            KeyCode::F(5) => self.run_query(),
-            KeyCode::Enter if alternate || key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.run_query()
-            }
-            KeyCode::Esc => {
-                if !self.cancel_visible() {
-                    self.focus = Focus::Main;
-                }
-            }
-            KeyCode::Tab => self.cycle_focus(true),
-            KeyCode::BackTab => self.cycle_focus(false),
-            _ => {
-                self.query.editor.input(key);
-            }
-        }
-    }
-
-    fn handle_filter_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Esc => {
-                self.filtering = false;
-                self.set_filter(String::new());
-            }
-            KeyCode::Enter => self.filtering = false,
-            KeyCode::Backspace => {
-                let mut filter = self.filter.clone();
-                filter.pop();
-                self.set_filter(filter);
-            }
-            KeyCode::Down => self.move_sidebar(1),
-            KeyCode::Up => self.move_sidebar(-1),
-            KeyCode::Char(character) => {
-                let mut filter = self.filter.clone();
-                filter.push(character);
-                self.set_filter(filter);
-            }
-            _ => {}
-        }
-    }
-
-    /// Changes the sidebar's filter, keeping the selected relation when it
-    /// still shows.
-    pub fn set_filter(&mut self, filter: String) {
-        let selected = self.selected_relation_index();
-        self.filter = filter;
-        let needle = self.filter.to_lowercase();
-        self.visible = self
-            .catalog
-            .relations
-            .iter()
-            .enumerate()
-            .filter(|(_, relation)| {
-                needle.is_empty() || relation.name.display().to_lowercase().contains(&needle)
-            })
-            .map(|(index, _)| index)
-            .collect();
-        self.sidebar_selected = selected
-            .and_then(|selected| self.visible.iter().position(|index| *index == selected))
-            .unwrap_or(0);
-        self.selection_moved = Some(Instant::now());
-    }
-
-    fn move_sidebar(&mut self, delta: isize) {
-        if self.visible.is_empty() {
-            return;
-        }
-        let last = self.visible.len() - 1;
-        self.sidebar_selected = self.sidebar_selected.saturating_add_signed(delta).min(last);
-        self.selection_moved = Some(Instant::now());
-    }
-
-    fn handle_sidebar_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Char('j') | KeyCode::Down => self.move_sidebar(1),
-            KeyCode::Char('k') | KeyCode::Up => self.move_sidebar(-1),
-            KeyCode::PageDown => self.move_sidebar(PAGE_STEP),
-            KeyCode::PageUp => self.move_sidebar(-PAGE_STEP),
-            KeyCode::Char('g') | KeyCode::Home => self.move_sidebar(isize::MIN / 2),
-            KeyCode::Char('G') | KeyCode::End => self.move_sidebar(isize::MAX / 2),
-            KeyCode::Char('/') => self.filtering = true,
-            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => {
-                self.selection_moved = None;
-                self.load_selected();
-                self.focus = if self.tab == Tab::Query {
-                    Focus::Editor
-                } else {
-                    Focus::Main
-                };
-            }
-            _ => {}
-        }
-    }
-
-    fn handle_main_key(&mut self, key: KeyEvent) {
-        match self.tab {
-            Tab::Data => self.handle_data_key(key),
-            Tab::Schema => self.handle_schema_key(key),
-            Tab::Summary => self.handle_summary_key(key),
-            Tab::Query => self.handle_results_key(key),
-        }
-    }
-
-    fn handle_data_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Char('s') => self.cycle_sort(),
-            KeyCode::Char('r') => self.reload_page(),
-            KeyCode::Enter => self.open_row(Tab::Data),
-            _ => {
-                if let Some(grid) = self.data.grid.as_mut() {
-                    navigate(grid, key);
-                }
-            }
-        }
-        self.load_more_if_near_end();
-    }
-
-    fn load_more_if_near_end(&mut self) {
-        let Some(grid) = self.data.grid.as_ref() else {
-            return;
-        };
-        let near_end = grid.selected_row + PAGE_LOOKAHEAD >= grid.rows.len();
-        if near_end
-            && !self.data.exhausted
-            && self.data.loading_offset.is_none()
-            && !grid.rows.is_empty()
-        {
-            let offset = grid.rows.len();
-            self.request_page(offset);
-        }
-    }
-
-    /// No order, then ascending, then descending, on the selected column.
-    fn cycle_sort(&mut self) {
-        let Some(column) = self
-            .data
-            .grid
-            .as_ref()
-            .and_then(|grid| grid.columns.get(grid.selected_column))
-            .map(|column| column.name.clone())
-        else {
-            return;
-        };
-        self.data.sort = match self.data.sort.take() {
-            Some(Sort {
-                column: sorted,
-                direction: SortDirection::Ascending,
-            }) if sorted == column => Some(Sort {
-                column,
-                direction: SortDirection::Descending,
-            }),
-            Some(Sort {
-                column: sorted,
-                direction: SortDirection::Descending,
-            }) if sorted == column => None,
-            _ => Some(Sort {
-                column,
-                direction: SortDirection::Ascending,
-            }),
-        };
-        if let Some(grid) = self.data.grid.as_mut() {
-            grid.first_row();
-        }
-        self.reload_page();
-    }
-
-    fn handle_schema_key(&mut self, key: KeyEvent) {
-        let count = self
-            .details
-            .ready()
-            .map_or(0, |details| details.columns.len());
-        if count == 0 {
-            return;
-        }
-        let last = count - 1;
-        self.schema_selected = match key.code {
-            KeyCode::Char('j') | KeyCode::Down => (self.schema_selected + 1).min(last),
-            KeyCode::Char('k') | KeyCode::Up => self.schema_selected.saturating_sub(1),
-            KeyCode::PageDown => (self.schema_selected + PAGE_STEP as usize).min(last),
-            KeyCode::PageUp => self.schema_selected.saturating_sub(PAGE_STEP as usize),
-            KeyCode::Char('g') | KeyCode::Home => 0,
-            KeyCode::Char('G') | KeyCode::End => last,
-            _ => self.schema_selected,
-        };
-    }
-
-    fn handle_summary_key(&mut self, key: KeyEvent) {
-        let ready = matches!(self.summary, Loadable::Ready(_));
-        match key.code {
-            _ if self.summary.is_loading() => {}
-            KeyCode::Enter if ready => self.open_row(Tab::Summary),
-            KeyCode::Enter | KeyCode::Char('r') => self.run_summary(),
-            _ => {
-                if let Some(grid) = self.summary.ready_mut() {
-                    navigate(grid, key);
-                }
-            }
-        }
-    }
-
-    fn handle_results_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Char('e') | KeyCode::Char('i') => self.focus = Focus::Editor,
-            KeyCode::Enter => self.open_row(Tab::Query),
-            _ => {
-                if let Some(grid) = self.query.result.ready_mut() {
-                    navigate(grid, key);
-                }
-            }
-        }
-    }
-
-    /// Opens the selected row of a tab's grid in the row popup.
-    fn open_row(&mut self, tab: Tab) {
-        let grid = match tab {
-            Tab::Data => self.data.grid.as_ref(),
-            Tab::Summary => self.summary.ready(),
-            Tab::Query => self.query.result.ready(),
-            Tab::Schema => None,
-        };
-        let Some(grid) = grid else { return };
-        let Some(cells) = grid.selected_cells() else {
-            return;
-        };
-        let fields = grid
-            .columns
-            .iter()
-            .zip(cells)
-            .map(|(column, cell)| Field {
-                name: column.name.clone(),
-                data_type: column.data_type.clone(),
-                value: format::cell_full(cell),
-                null: *cell == Cell::Null,
-            })
-            .collect();
-        let source = match tab {
-            Tab::Query => "query result".to_string(),
-            _ => self
-                .current_relation()
-                .map(|relation| relation.name.display())
-                .unwrap_or_default(),
-        };
-        self.popup = Some(Popup::Row {
-            title: format!(
-                "Row {} · {source}",
-                format::grouped_count(grid.selected_row as u64 + 1)
-            ),
-            fields,
-            scroll: 0,
-        });
+        let count = self.count.unwrap_or(0) * 10 + digit as usize;
+        self.count = Some(count.min(LARGEST_COUNT));
+        true
     }
 }
 
-/// The keys that move through a grid.
-fn navigate(grid: &mut Grid, key: KeyEvent) {
-    match key.code {
-        KeyCode::Char('j') | KeyCode::Down => grid.move_row(1),
-        KeyCode::Char('k') | KeyCode::Up => grid.move_row(-1),
-        KeyCode::Char('h') | KeyCode::Left => grid.move_column(-1),
-        KeyCode::Char('l') | KeyCode::Right => grid.move_column(1),
-        KeyCode::PageDown => grid.move_row(PAGE_STEP),
-        KeyCode::PageUp => grid.move_row(-PAGE_STEP),
-        KeyCode::Char('g') | KeyCode::Home => grid.first_row(),
-        KeyCode::Char('G') | KeyCode::End => grid.last_row(),
-        KeyCode::Char('0') => grid.first_column(),
-        KeyCode::Char('$') => grid.last_column(),
-        _ => {}
+impl Application {
+    pub fn handle_key(&mut self, key: KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('q') => {
+                    self.should_quit = true;
+                    return;
+                }
+                KeyCode::Char('c') => {
+                    self.interrupt();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        match self.mode() {
+            Mode::Popup => self.handle_popup_key(key),
+            Mode::Command => self.handle_command_key(key),
+            Mode::Search => self.handle_search_key(key),
+            Mode::Filter => self.handle_filter_key(key),
+            Mode::Insert => self.handle_insert_key(key),
+            Mode::Normal => self.handle_normal_key(key),
+        }
+    }
+
+    /// `Ctrl+c`: leaves what is being typed or shown over the panels, or
+    /// cancels what runs. It never quits.
+    fn interrupt(&mut self) {
+        if self.mode() != Mode::Normal {
+            self.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        } else if !self.cancel_everything() {
+            self.pending = Pending::default();
+            self.inform("nothing is running; q quits");
+        }
+    }
+
+    fn handle_normal_key(&mut self, key: KeyEvent) {
+        if self.pending.add_digit(key) {
+            return;
+        }
+        let Pending { count, prefix } = std::mem::take(&mut self.pending);
+        if let Some(prefix) = prefix {
+            self.handle_sequence(prefix, key, count);
+            return;
+        }
+        if self.start_sequence(key, count) || self.handle_global_key(key) {
+            return;
+        }
+        let page = usize::from(self.panels.drawn.page_height);
+        match Motion::of(key, count, page) {
+            Some(motion) => self.apply_motion(motion),
+            None => self.handle_panel_key(key, count),
+        }
+    }
+
+    /// Keeps `key` when it only starts a sequence.
+    fn start_sequence(&mut self, key: KeyEvent, count: Option<usize>) -> bool {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let times = count.unwrap_or(1);
+        let (count, prefix) = match key.code {
+            KeyCode::Char('w') if control => (count, Prefix::Window),
+            _ if control => return false,
+            KeyCode::Char('g') => (count, Prefix::Go),
+            KeyCode::Char('z') if self.focus == Focus::Results => (count, Prefix::Columns),
+            KeyCode::Char(operator @ ('d' | 'c' | 'y')) if self.focus == Focus::Editor => {
+                (None, Prefix::Operator(operator, times))
+            }
+            _ => return false,
+        };
+        self.pending = Pending {
+            count,
+            prefix: Some(prefix),
+        };
+        true
+    }
+
+    fn handle_sequence(&mut self, prefix: Prefix, key: KeyEvent, count: Option<usize>) {
+        if key.code == KeyCode::Esc {
+            return;
+        }
+        let KeyCode::Char(character) = key.code else {
+            self.handle_normal_key(key);
+            return;
+        };
+        match prefix {
+            Prefix::Go => self.handle_go_key(character, count),
+            Prefix::Columns => self.handle_columns_key(character),
+            Prefix::Window => self.handle_window_key(character, count.unwrap_or(1)),
+            Prefix::Operator(operator, times) => {
+                let times = times.saturating_mul(count.unwrap_or(1));
+                if let Some(copied) = self.editor.operate(operator, character, times) {
+                    self.copy(copied, "the text");
+                }
+            }
+            Prefix::Copy if character == 'y' => self.copy_row(),
+            Prefix::Copy => self.handle_normal_key(key),
+        }
+    }
+
+    /// The key after `g`.
+    fn handle_go_key(&mut self, character: char, count: Option<usize>) {
+        match character {
+            'g' => self.apply_motion(Motion::ToRow(count.unwrap_or(1).saturating_sub(1))),
+            '1' => self.focus = Focus::Schema,
+            '2' => self.focus = Focus::History,
+            '3' => self.focus = Focus::Editor,
+            '4' => self.focus = Focus::Results,
+            'd' => self.follow(),
+            'r' => self.list_references(),
+            'i' => self.go_forward(),
+            _ => {}
+        }
+    }
+
+    /// The keys that work in every panel; says whether `key` is one.
+    fn handle_global_key(&mut self, key: KeyEvent) -> bool {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            let KeyCode::Char(character) = key.code else {
+                return false;
+            };
+            if character == 'o' {
+                self.go_back();
+                return true;
+            }
+            let direction = Direction::of_key(character);
+            if let Some(direction) = direction {
+                self.focus_towards(direction);
+            }
+            return direction.is_some();
+        }
+        match key.code {
+            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Char('?') => self.popup = Some(Popup::Help { scroll: 0 }),
+            KeyCode::Char(':') => self.command_line = Some(CommandLine::default()),
+            KeyCode::Char('+') => self.panels.zoomed = !self.panels.zoomed,
+            KeyCode::Char(']') => self.cycle_tab(1),
+            KeyCode::Char('[') => self.cycle_tab(-1),
+            KeyCode::Tab => self.cycle_focus(1),
+            KeyCode::BackTab => self.cycle_focus(-1),
+            KeyCode::F(5) => self.run_editor(),
+            KeyCode::Esc => self.dismiss(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// `Esc` in normal mode takes away one thing: what the tab waits for, the
+    /// filter of the relations, the search, the marks, then the message.
+    fn dismiss(&mut self) {
+        if self.cancel_visible() {
+            return;
+        }
+        if self.focus == Focus::Schema && !self.filter.is_empty() {
+            self.set_filter(String::new());
+        } else if !self.search.text.is_empty() {
+            self.search.text.clear();
+        } else if !self.results.unmark() {
+            self.status = None;
+        }
+    }
+
+    fn apply_motion(&mut self, motion: Motion) {
+        match self.focus {
+            Focus::Schema => self.move_sidebar(motion),
+            Focus::History => {
+                self.history.selected =
+                    motion.in_list(self.history.selected, self.history.entries.len());
+            }
+            Focus::Editor => self.editor.apply_motion(motion),
+            Focus::Results => self.move_in_tab(motion),
+        }
+    }
+
+    fn move_in_tab(&mut self, motion: Motion) {
+        match self.tab {
+            Tab::Results => {
+                if let Some(grid) = self.results.grid.as_mut() {
+                    motion.in_grid(grid);
+                }
+                self.load_more_if_near_end();
+            }
+            Tab::Summary => {
+                if let Some(grid) = self.summary.ready_mut() {
+                    motion.in_grid(grid);
+                }
+            }
+            Tab::Structure => {
+                let count = self
+                    .details
+                    .ready()
+                    .map_or(0, |details| details.columns.len());
+                self.structure_selected = motion.in_list(self.structure_selected, count);
+            }
+            Tab::Explain => {
+                let count = self.plan.ready().map_or(0, |plan| plan.steps.len());
+                self.plan_selected = motion.in_list(self.plan_selected, count);
+            }
+            Tab::Relations => self.move_in_relations(motion),
+            Tab::Chart => {}
+        }
+    }
+
+    fn handle_panel_key(&mut self, key: KeyEvent, count: Option<usize>) {
+        match self.focus {
+            Focus::Schema => self.handle_schema_key(key),
+            Focus::History => self.handle_history_key(key),
+            Focus::Editor => self.handle_editor_key(key, count.unwrap_or(1)),
+            Focus::Results => self.handle_tab_key(key, count.unwrap_or(1)),
+        }
+    }
+
+    fn handle_history_key(&mut self, key: KeyEvent) {
+        let Some(sql) = self.history.selected_sql().map(str::to_string) else {
+            return;
+        };
+        match key.code {
+            KeyCode::Enter => {
+                self.keep_draft(&sql);
+                self.editor.set_text(&sql);
+                self.focus = Focus::Editor;
+                self.inform("Enter runs the statement");
+            }
+            KeyCode::Char('y') => self.copy(sql, "the statement"),
+            KeyCode::Char('x') => self.history.remove_selected(),
+            _ => {}
+        }
+    }
+
+    fn handle_editor_key(&mut self, key: KeyEvent, count: usize) {
+        if key.code == KeyCode::Enter {
+            self.run_editor();
+        } else {
+            self.editor.handle_normal_key(key, count);
+        }
+    }
+
+    fn handle_insert_key(&mut self, key: KeyEvent) {
+        let runs = key
+            .modifiers
+            .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => self.editor.leave_insert(),
+            KeyCode::F(5) => {
+                self.editor.mode = EditorMode::Normal;
+                self.run_editor();
+            }
+            KeyCode::Enter if runs => {
+                self.editor.mode = EditorMode::Normal;
+                self.run_editor();
+            }
+            _ => self.editor.insert(key),
+        }
+    }
+
+    fn handle_tab_key(&mut self, key: KeyEvent, count: usize) {
+        match self.tab {
+            Tab::Results => self.handle_rows_key(key, count),
+            Tab::Structure => self.handle_structure_key(key),
+            Tab::Summary => self.handle_summary_key(key),
+            Tab::Chart if key.code == KeyCode::Char('r') => self.read_again(),
+            Tab::Chart => self.handle_chart_key(key),
+            Tab::Explain => self.handle_explain_key(key),
+            Tab::Relations => self.handle_relations_key(key),
+        }
+    }
+
+    fn handle_structure_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter => self.open_referenced_by_column(),
+            KeyCode::Char('y') => {
+                let definition = self
+                    .current_relation()
+                    .and_then(|relation| relation.definition.clone());
+                if let Some(definition) = definition {
+                    self.copy(definition, "the definition");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_summary_key(&mut self, key: KeyEvent) {
+        match key.code {
+            _ if self.summary.is_loading() => {}
+            KeyCode::Enter if self.summary.ready().is_some() => self.open_row(Tab::Summary),
+            KeyCode::Enter | KeyCode::Char('r' | 'R') => self.run_summary(),
+            _ => {}
+        }
+    }
+
+    fn handle_explain_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter if self.plan.ready().is_some() => self.open_step(),
+            KeyCode::Enter => self.explain(false),
+            KeyCode::Char('a') => self.explain(true),
+            _ => {}
+        }
+    }
+
+    /// The keys of a line being typed: gives the text after `key`, or `None`
+    /// when the key does not edit it.
+    pub(super) fn typed(text: &str, key: KeyEvent) -> Option<String> {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let mut text = text.to_string();
+        match key.code {
+            KeyCode::Char('u') if control => text.clear(),
+            KeyCode::Char('w') if control => {
+                let kept = text.trim_end().rfind(' ').map_or(0, |space| space + 1);
+                text.truncate(kept);
+            }
+            KeyCode::Char(character) if !control => text.push(character),
+            KeyCode::Backspace => {
+                text.pop();
+            }
+            _ => return None,
+        }
+        Some(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keys_typed_so_far_read_as_typed() {
+        let mut pending = Pending::default();
+        let key = |character| KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE);
+        assert!(!pending.add_digit(key('0')), "0 alone is a motion");
+        assert!(pending.add_digit(key('1')));
+        assert!(pending.add_digit(key('0')));
+        assert_eq!(pending.text(), "10");
+        pending.prefix = Some(Prefix::Go);
+        assert!(!pending.add_digit(key('1')), "g1 is a panel");
+        assert_eq!(pending.text(), "10g");
+        let operator = Pending {
+            count: Some(3),
+            prefix: Some(Prefix::Operator('d', 2)),
+        };
+        assert_eq!(operator.text(), "2d3");
+    }
+
+    #[test]
+    fn a_typed_line_erases_a_character_a_word_or_everything() {
+        let control = |character| KeyEvent::new(KeyCode::Char(character), KeyModifiers::CONTROL);
+        let erase = KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE);
+        let typed = |text, key| Application::typed(text, key);
+        assert_eq!(typed("where é", erase).as_deref(), Some("where "));
+        assert_eq!(
+            typed("where a b", control('w')).as_deref(),
+            Some("where a ")
+        );
+        assert_eq!(typed("where", control('u')).as_deref(), Some(""));
+        assert_eq!(typed("where", control('x')), None);
     }
 }

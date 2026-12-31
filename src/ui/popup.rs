@@ -1,31 +1,39 @@
-//! The popups: the keys, and one row with every value in full.
+//! The popups: which one shows, the help, and a row or a value in full. Those
+//! to choose in are in [`super::forms`].
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Margin, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
-use super::panel;
+use super::{forms, help, panel};
 use crate::application::{Application, Field, Popup};
 use crate::format;
 use crate::theme;
 
-pub fn render(frame: &mut Frame, application: &Application) {
-    match &application.popup {
+const HELP_WIDTH: u16 = 84;
+
+pub fn render(frame: &mut Frame, application: &mut Application) {
+    match &mut application.popup {
         None => {}
-        Some(Popup::Help) => render_help(frame),
+        Some(Popup::Help { scroll }) => {
+            render_text(frame, "Keys", help::lines(), HELP_WIDTH, scroll);
+        }
         Some(Popup::Row {
             title,
             fields,
             scroll,
-        }) => render_row(frame, title, fields, *scroll),
+        }) => render_row(frame, title, fields, scroll),
+        Some(Popup::Filters(builder)) => forms::render_filters(frame, builder),
+        Some(Popup::References(list)) => forms::render_references(frame, list),
+        Some(Popup::Chart(form)) => forms::render_chart_form(frame, form),
     }
 }
 
 /// A `width` × `height` area in the middle of the screen, inside its bounds.
-fn centered(area: Rect, width: u16, height: u16) -> Rect {
+pub(super) fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width.saturating_sub(4));
     let height = height.min(area.height.saturating_sub(2));
     Rect::new(
@@ -36,95 +44,34 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     )
 }
 
-const HELP: &[HelpSection] = &[
-    (
-        "Everywhere",
-        &[
-            ("1 2 3 4", "Data, Schema, Summary, SQL"),
-            ("[ ]", "previous, next tab"),
-            ("⇥ ⇧⇥", "next, previous panel"),
-            ("F5", "run the SQL editor"),
-            ("esc", "cancel what the view waits for"),
-            ("?", "this help"),
-            ("q  ^c", "quit"),
-        ],
-    ),
-    (
-        "Relations",
-        &[
-            ("↑↓ jk", "move; the relation loads when you stop"),
-            ("/", "filter by name"),
-            ("⏎ → l", "open in the main panel"),
-        ],
-    ),
-    (
-        "Grids",
-        &[
-            ("hjkl ←↓↑→", "move by cell"),
-            ("g G  0 $", "first, last row; first, last column"),
-            ("PgUp PgDn", "move by page"),
-            ("⏎", "the row, every value in full"),
-            ("s", "sort the column: up, down, off"),
-            ("r", "read the rows again, or summarize again"),
-        ],
-    ),
-    (
-        "SQL",
-        &[
-            ("F5  ⌥⏎", "run; the last result shows"),
-            ("esc", "leave the editor (or cancel the run)"),
-            ("e", "back to the editor from the results"),
-        ],
-    ),
-];
-
-type HelpSection = (&'static str, &'static [(&'static str, &'static str)]);
-
-fn section_lines(sections: &[HelpSection]) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    for (section, keys) in sections {
-        lines.push(Line::styled(
-            format!("  {section}"),
-            Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
-        ));
-        for (key, action) in *keys {
-            lines.push(Line::from(vec![
-                Span::styled(format!("    {key:<11}"), theme::key()),
-                Span::raw(*action),
-            ]));
-        }
-        lines.push(Line::default());
-    }
-    lines
-}
-
-/// The key sections in two columns, so the help fits a small terminal.
-fn render_help(frame: &mut Frame) {
-    let (left, right) = HELP.split_at(2);
-    let left = section_lines(left);
-    let right = section_lines(right);
-    let note = Line::styled(
-        "  The file is open read-only, without file system access: nothing here can change it.",
-        theme::faint(),
-    );
-
-    let height = left.len().max(right.len()) as u16 + 4;
-    let area = centered(frame.area(), 112, height);
+/// Lines in a box as tall as they need, up to four fifths of the screen; past
+/// that they scroll, and `scroll` is brought back to the last line.
+fn render_text(
+    frame: &mut Frame,
+    title: &str,
+    lines: Vec<Line<'static>>,
+    width: u16,
+    scroll: &mut u16,
+) {
+    let screen = frame.area();
+    let length = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let height = length.saturating_add(2).min(screen.height * 4 / 5);
+    let area = centered(screen, width, height);
+    let shown = area.height.saturating_sub(2);
+    *scroll = (*scroll).min(length.saturating_sub(shown));
     frame.render_widget(Clear, area);
-    let block = panel(true).title(Span::styled(" Keys ", theme::title(true)));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [columns_area, note_area] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
-    let [left_area, right_area] =
-        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .areas(columns_area.inner(Margin::new(0, 1)));
-    frame.render_widget(Paragraph::new(left), left_area);
-    frame.render_widget(Paragraph::new(right), right_area);
-    frame.render_widget(Paragraph::new(note), note_area);
+    let mut block = panel(true).title(Span::styled(format!(" {title} "), theme::title(true)));
+    if length > shown {
+        let position = format!(" {}–{} of {length} ", *scroll + 1, *scroll + shown);
+        block = block.title_bottom(Line::styled(position, theme::muted()).right_aligned());
+    }
+    frame.render_widget(
+        Paragraph::new(lines).block(block).scroll((*scroll, 0)),
+        area,
+    );
 }
 
-fn render_row(frame: &mut Frame, title: &str, fields: &[Field], scroll: u16) {
+fn render_row(frame: &mut Frame, title: &str, fields: &[Field], scroll: &mut u16) {
     let screen = frame.area();
     let width = (screen.width * 4 / 5).min(screen.width.saturating_sub(4));
     let layout = FieldLayout::new(fields, width.saturating_sub(2) as usize);
@@ -132,13 +79,7 @@ fn render_row(frame: &mut Frame, title: &str, fields: &[Field], scroll: u16) {
         .iter()
         .flat_map(|field| layout.lines(field))
         .collect();
-    // As tall as the row needs, up to four fifths of the screen; past that
-    // it scrolls.
-    let height = (lines.len() as u16 + 2).min(screen.height * 4 / 5);
-    let area = centered(screen, width, height);
-    frame.render_widget(Clear, area);
-    let block = panel(true).title(Span::styled(format!(" {title} "), theme::title(true)));
-    frame.render_widget(Paragraph::new(lines).block(block).scroll((scroll, 0)), area);
+    render_text(frame, title, lines, width, scroll);
 }
 
 /// The row popup's columns: name, type (when the fields have one), then the

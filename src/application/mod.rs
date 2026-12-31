@@ -1,65 +1,53 @@
 //! The explorer's state and what each key does to it. Rendering lives in
 //! [`crate::ui`]; this module never draws.
 //!
-//! The screen is a sidebar of relations and a main panel with four tabs:
-//! Data (the rows, a page at a time), Schema (columns, constraints, indexes,
-//! the `CREATE` statement), Summary (`SUMMARIZE`, on request: it reads every
-//! row) and SQL (an editor and its results). Moving through the sidebar loads
-//! the relation under the cursor once it rests there, so holding a key down
-//! does not start a query per step.
+//! The screen has four numbered panels: the schema (the relations) and the
+//! history of statements on the left, the SQL above the results on the
+//! right. The rows on screen are always those of the statement in the SQL
+//! panel: opening a relation writes its `SELECT`, and sorting or filtering
+//! writes it again ([`crate::sql::browse`]). The results panel has a tab for
+//! the rows and one for each other view of the relation or the statement.
+//! Moving through the relations loads the one under the cursor once it rests
+//! there, so holding a key down does not start a query per step.
 
+mod command;
 mod completion;
+mod copying;
+mod editor;
+mod filters;
+mod follow;
+mod history;
 mod keys;
+mod motion;
+mod opening;
+mod panels;
+mod popup;
+mod results;
 
 use std::time::{Duration, Instant};
 
-use ratatui::style::{Modifier, Style};
-use ratatui_textarea::TextArea;
-
-use crate::catalog::{
-    Catalog, Relation, RelationDetails, RelationName, Startup, details_statement,
-};
+use crate::catalog::{Catalog, Relation, RelationDetails, Startup};
+use crate::chart::Chart;
 use crate::duckdb_cli::DuckdbCli;
 use crate::grid::Grid;
+use crate::plan::Plan;
 use crate::runner::{Runner, Slot};
-use crate::sql::{self, Sort};
-use crate::theme;
+use crate::sql::browse::Browse;
+
+pub use command::{COMMANDS, Command, CommandLine};
+pub use editor::{EditorMode, SqlEditor};
+pub use filters::{ConditionForm, FilterBuilder, FormField};
+pub use follow::{ReferenceEntry, ReferenceList, RelationsCursor, Side};
+pub use history::{History, HistoryEntry, Outcome};
+pub use keys::Pending;
+pub use panels::{DrawnSizes, Focus, Panels, Tab};
+pub use popup::{ChartForm, Field, Popup};
+pub use results::ResultsView;
+
+use opening::Place;
 
 /// How long the sidebar selection rests before its relation loads.
 const SELECTION_REST: Duration = Duration::from_millis(120);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Focus {
-    Sidebar,
-    Main,
-    /// The SQL view's editor.
-    Editor,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tab {
-    Data,
-    Schema,
-    Summary,
-    Query,
-}
-
-impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Data, Tab::Schema, Tab::Summary, Tab::Query];
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Tab::Data => "Data",
-            Tab::Schema => "Schema",
-            Tab::Summary => "Summary",
-            Tab::Query => "SQL",
-        }
-    }
-
-    fn position(self) -> usize {
-        Tab::ALL.iter().position(|tab| *tab == self).unwrap_or(0)
-    }
-}
 
 /// Something read in the background.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -93,53 +81,10 @@ impl<T> Loadable<T> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
-    /// Rows the SQL view keeps of one result.
+    /// Rows kept of the result of a query the user wrote.
     pub row_limit: usize,
-    /// Rows the Data view reads at a time.
+    /// Rows of a relation read at a time.
     pub page_size: usize,
-}
-
-/// The Data view: the selected relation's rows, read a page at a time.
-#[derive(Debug, Default)]
-pub struct DataView {
-    pub grid: Option<Grid>,
-    pub sort: Option<Sort>,
-    /// The last page was short: there are no more rows.
-    pub exhausted: bool,
-    /// The offset of the page being read.
-    pub loading_offset: Option<usize>,
-    pub error: Option<String>,
-}
-
-/// The SQL view: the editor and the result of its last run.
-pub struct QueryView {
-    pub editor: TextArea<'static>,
-    pub result: Loadable<Grid>,
-    /// The result holds only the first rows: the row limit stopped the run.
-    pub truncated: bool,
-    /// How many statements returned rows; the view shows the last result.
-    pub result_count: usize,
-    pub elapsed: Option<Duration>,
-}
-
-/// One row of the row popup.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Field {
-    pub name: String,
-    pub data_type: Option<String>,
-    pub value: String,
-    pub null: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Popup {
-    Help,
-    /// One row, every column in full.
-    Row {
-        title: String,
-        fields: Vec<Field>,
-        scroll: u16,
-    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,30 +99,69 @@ pub struct Status {
     pub kind: StatusKind,
 }
 
+/// What the keys do now, as the status line names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    Insert,
+    /// Typing after `:`.
+    Command,
+    /// Typing what to find in the rows.
+    Search,
+    /// Typing what the relations' names must have.
+    Filter,
+    /// A popup has the keys.
+    Popup,
+}
+
+/// The search in the rows on screen.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Search {
+    pub text: String,
+    pub typing: bool,
+}
+
 pub struct Application {
     pub version: String,
     pub database_name: String,
     pub file_size: Option<u64>,
     pub catalog: Catalog,
-    /// The sidebar's filter, and whether keys are typing into it.
+    /// The schema panel's filter, and whether keys are typing into it.
     pub filter: String,
     pub filtering: bool,
     /// The relations the filter lets through, as indexes into the catalog.
     pub visible: Vec<usize>,
     /// The selected entry, as an index into `visible`.
     pub sidebar_selected: usize,
-    /// The relation the views show, as an index into the catalog.
+    /// The relation the structure, summary and relations tabs are about, as
+    /// an index into the catalog. The rows can be those of a query instead.
     pub current: Option<usize>,
     selection_moved: Option<Instant>,
     pub focus: Focus,
     pub tab: Tab,
+    pub panels: Panels,
+    pub editor: SqlEditor,
+    pub results: ResultsView,
+    pub search: Search,
     pub details: Loadable<RelationDetails>,
-    pub count: Loadable<u64>,
-    pub data: DataView,
     pub summary: Loadable<Grid>,
-    /// The selected column in the Schema view.
-    pub schema_selected: usize,
-    pub query: QueryView,
+    /// The selected column in the Structure tab.
+    pub structure_selected: usize,
+    pub plan: Loadable<Plan>,
+    pub plan_selected: usize,
+    /// The chart the user chose; without one, the rows suggest it.
+    pub chart: Option<Chart>,
+    pub relations_cursor: RelationsCursor,
+    pub history: History,
+    /// The text after `:`, while it is typed.
+    pub command_line: Option<CommandLine>,
+    command_history: Vec<String>,
+    /// The start of a key sequence: a count, `g`, `z`, …
+    pub pending: Pending,
+    /// The places `Ctrl+o` goes back to, the last one first left.
+    back: Vec<Place>,
+    forward: Vec<Place>,
+    clipboard: Option<String>,
     pub status: Option<Status>,
     pub popup: Option<Popup>,
     pub should_quit: bool,
@@ -192,9 +176,6 @@ impl Application {
         let file_size = std::fs::metadata(cli.database())
             .ok()
             .map(|metadata| metadata.len());
-        let mut editor = editor(Vec::<String>::new());
-        editor.set_placeholder_text("Write a query, then press F5 to run it");
-        editor.set_placeholder_style(theme::faint().add_modifier(Modifier::ITALIC));
         let mut application = Application {
             version: startup.version,
             database_name: startup.database_name,
@@ -206,20 +187,26 @@ impl Application {
             sidebar_selected: 0,
             current: None,
             selection_moved: None,
-            focus: Focus::Sidebar,
-            tab: Tab::Data,
+            focus: Focus::Schema,
+            tab: Tab::Results,
+            panels: Panels::default(),
+            editor: SqlEditor::default(),
+            results: ResultsView::default(),
+            search: Search::default(),
             details: Loadable::Idle,
-            count: Loadable::Idle,
-            data: DataView::default(),
             summary: Loadable::Idle,
-            schema_selected: 0,
-            query: QueryView {
-                editor,
-                result: Loadable::Idle,
-                truncated: false,
-                result_count: 0,
-                elapsed: None,
-            },
+            structure_selected: 0,
+            plan: Loadable::Idle,
+            plan_selected: 0,
+            chart: None,
+            relations_cursor: RelationsCursor::default(),
+            history: History::default(),
+            command_line: None,
+            command_history: Vec::new(),
+            pending: Pending::default(),
+            back: Vec::new(),
+            forward: Vec::new(),
+            clipboard: None,
             status: None,
             popup: None,
             should_quit: false,
@@ -227,7 +214,7 @@ impl Application {
             runner: Runner::new(cli),
             settings,
         };
-        application.load_selected();
+        application.open_selected(false);
         application
     }
 
@@ -239,15 +226,31 @@ impl Application {
         self.runner.cli()
     }
 
-    /// The relation the views show.
+    /// The relation the structure, summary and relations tabs are about.
     pub fn current_relation(&self) -> Option<&Relation> {
         self.current
             .and_then(|index| self.catalog.relations.get(index))
     }
 
-    /// The relation under the sidebar's cursor.
+    /// The relation under the schema panel's cursor.
     pub fn selected_relation_index(&self) -> Option<usize> {
         self.visible.get(self.sidebar_selected).copied()
+    }
+
+    pub fn mode(&self) -> Mode {
+        if self.popup.is_some() {
+            Mode::Popup
+        } else if self.command_line.is_some() {
+            Mode::Command
+        } else if self.search.typing {
+            Mode::Search
+        } else if self.filtering {
+            Mode::Filter
+        } else if self.focus == Focus::Editor && self.editor.mode == EditorMode::Insert {
+            Mode::Insert
+        } else {
+            Mode::Normal
+        }
     }
 
     pub fn is_running(&self, slot: Slot) -> bool {
@@ -262,6 +265,12 @@ impl Application {
         self.runner.any_running()
     }
 
+    /// Whether what shows is about to change without a key: a query runs, or
+    /// the selection has yet to rest.
+    pub fn is_unsettled(&self) -> bool {
+        self.any_running() || self.selection_moved.is_some()
+    }
+
     /// Advances time: applies finished queries and loads a rested selection.
     pub fn tick(&mut self) {
         self.tick_count = self.tick_count.wrapping_add(1);
@@ -271,8 +280,7 @@ impl Application {
         if let Some(moved) = self.selection_moved
             && moved.elapsed() >= SELECTION_REST
         {
-            self.selection_moved = None;
-            self.load_selected();
+            self.open_selected(false);
         }
     }
 
@@ -281,100 +289,21 @@ impl Application {
         self.runner.cancel_all();
     }
 
-    // ── Loading ─────────────────────────────────────────────────────────
-
-    fn load_selected(&mut self) {
-        let Some(index) = self.selected_relation_index() else {
-            return;
-        };
-        if self.current == Some(index) {
-            return;
-        }
-        self.current = Some(index);
-        let name = self.catalog.relations[index].name.clone();
-        self.details = Loadable::Loading;
-        self.count = Loadable::Loading;
-        self.summary = Loadable::Idle;
-        self.runner.cancel(Slot::Summary);
-        self.schema_selected = 0;
-        self.data = DataView::default();
-        self.runner
-            .submit(Slot::Details, details_statement(&name), usize::MAX);
-        self.runner
-            .submit(Slot::Count, sql::count_statement(&name), usize::MAX);
-        self.request_page(0);
+    /// What was copied since the last call, for the terminal's clipboard.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.clipboard.take()
     }
 
-    fn current_name(&self) -> Option<RelationName> {
-        self.current_relation()
-            .map(|relation| relation.name.clone())
+    /// The statement the rows on screen come from.
+    pub fn browse(&self) -> Option<&Browse> {
+        self.results.browse.as_ref()
     }
 
-    fn request_page(&mut self, offset: usize) {
-        let Some(name) = self.current_name() else {
-            return;
-        };
-        if offset > 0 && self.runner.is_running(Slot::Page) {
-            return;
-        }
-        self.data.loading_offset = Some(offset);
-        self.data.error = None;
-        let statement = sql::page_statement(
-            &name,
-            self.data.sort.as_ref(),
-            self.settings.page_size,
-            offset,
-        );
-        self.runner.submit(Slot::Page, statement, usize::MAX);
-    }
-
-    fn reload_page(&mut self) {
-        self.data.exhausted = false;
-        self.request_page(0);
-    }
-
-    fn run_summary(&mut self) {
-        let Some(name) = self.current_name() else {
-            return;
-        };
-        self.summary = Loadable::Loading;
-        self.runner
-            .submit(Slot::Summary, sql::summarize_statement(&name), usize::MAX);
-    }
-
-    fn run_query(&mut self) {
-        let statement = self.query.editor.lines().join("\n");
-        if statement.trim().is_empty() {
-            self.set_status(StatusKind::Error, "nothing to run: the editor is empty");
-            return;
-        }
-        self.query.result = Loadable::Loading;
-        self.query.truncated = false;
-        self.runner
-            .submit(Slot::Query, statement, self.settings.row_limit);
-    }
-
-    /// Cancels what the visible view is waiting for.
-    fn cancel_visible(&mut self) -> bool {
-        let slot = match self.tab {
-            Tab::Data => Slot::Page,
-            Tab::Schema => Slot::Details,
-            Tab::Summary => Slot::Summary,
-            Tab::Query => Slot::Query,
-        };
-        if !self.runner.is_running(slot) {
-            return false;
-        }
-        self.runner.cancel(slot);
-        match slot {
-            Slot::Page => self.data.loading_offset = None,
-            Slot::Details => self.details = Loadable::Failed("cancelled".into()),
-            Slot::Summary => self.summary = Loadable::Idle,
-            Slot::Query => self.query.result = Loadable::Failed("cancelled".into()),
-            Slot::Count => {}
-        }
-        self.set_status(StatusKind::Information, "cancelled");
-        true
+    /// The chart of the rows on screen: the one chosen, or the one they
+    /// suggest.
+    pub fn shown_chart(&self) -> Option<Chart> {
+        let grid = self.results.grid.as_ref()?;
+        self.chart.or_else(|| Chart::suggested(grid))
     }
 
     fn set_status(&mut self, kind: StatusKind, text: impl Into<String>) {
@@ -383,12 +312,12 @@ impl Application {
             kind,
         });
     }
-}
 
-/// The SQL editor holding `lines`, in the explorer's look.
-fn editor<Line: Into<String>>(lines: impl IntoIterator<Item = Line>) -> TextArea<'static> {
-    let mut editor = TextArea::from(lines);
-    editor.set_cursor_line_style(Style::new());
-    editor.set_line_number_style(theme::faint());
-    editor
+    fn inform(&mut self, text: impl Into<String>) {
+        self.set_status(StatusKind::Information, text);
+    }
+
+    fn refuse(&mut self, text: impl Into<String>) {
+        self.set_status(StatusKind::Error, text);
+    }
 }

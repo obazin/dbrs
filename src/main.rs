@@ -1,11 +1,14 @@
 //! `ddb-rs <file.duckdb>`: opens the explorer on a DuckDB file.
 
+use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::Parser;
+use crossterm::clipboard::CopyToClipboard;
+use crossterm::execute;
 use ddb_rs::application::{Application, Settings};
 use ddb_rs::catalog::{STARTUP_STATEMENT, Startup};
 use ddb_rs::duckdb_cli::DuckdbCli;
@@ -26,11 +29,11 @@ struct Arguments {
     #[arg(long, env = "DDB_DUCKDB", default_value = "duckdb")]
     duckdb: PathBuf,
 
-    /// Rows the SQL view keeps of one result.
+    /// Rows kept of the result of a query you write.
     #[arg(long, default_value_t = 1000)]
     row_limit: usize,
 
-    /// Rows the Data view reads at a time.
+    /// Rows of a table or view read at a time.
     #[arg(long, default_value_t = 200)]
     page_size: usize,
 }
@@ -81,6 +84,9 @@ fn event_loop(terminal: &mut DefaultTerminal, application: &mut Application) -> 
             && key.kind == KeyEventKind::Press
         {
             application.handle_key(key);
+        }
+        if let Some(text) = application.take_clipboard() {
+            execute!(io::stdout(), CopyToClipboard::to_clipboard_from(text))?;
         }
         application.tick();
     }

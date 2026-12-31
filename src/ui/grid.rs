@@ -12,16 +12,18 @@ use ratatui::widgets::{
 
 use super::render_centered;
 use crate::format;
-use crate::grid::{COLUMN_SPACING, Grid, GridColumn};
+use crate::grid::{COLUMN_SPACING, Grid, GridColumn, cell_matches};
 use crate::query_output::Cell;
-use crate::sql::{Sort, SortDirection};
+use crate::sql::browse::{Sort, SortDirection};
 use crate::theme;
 
 pub struct GridOptions<'a> {
     pub focused: bool,
-    pub sort: Option<&'a Sort>,
-    /// More rows can be read past the last one (the Data view's pages).
+    pub sorts: &'a [Sort],
+    /// There are more rows than those loaded.
     pub more_rows: bool,
+    /// The text searched for, in lower case: the cells that have it are lit.
+    pub needle: &'a str,
 }
 
 /// Draws `grid` in `area`, and gives the line saying which rows and columns
@@ -46,37 +48,22 @@ pub fn render(
     let header_height: u16 = if typed { 2 } else { 1 };
     let body_height = table_area.height.saturating_sub(header_height + 1) as usize;
 
-    let columns = grid.visible_columns(table_area.width as usize);
-    let rows = grid.visible_rows(body_height);
-
-    let widths: Vec<Constraint> = grid.columns[columns.clone()]
-        .iter()
-        .map(|column| Constraint::Length(column.width as u16))
-        .collect();
-
-    let header_cells: Vec<TableCell> = columns
+    let window = grid.visible_columns(table_area.width as usize);
+    let columns: Vec<usize> = window
         .clone()
-        .map(|index| {
-            header_cell(
-                &grid.columns[index],
-                index == grid.selected_column,
-                typed,
-                options,
-            )
-        })
+        .filter(|index| !grid.columns[*index].hidden)
         .collect();
-    let header = Row::new(header_cells)
-        .height(header_height)
-        .bottom_margin(1)
-        .style(Style::new().bg(theme::SURFACE_RAISED));
+    let rows = grid.visible_rows(body_height);
 
     let body: Vec<Row> = rows
         .clone()
-        .map(|row_index| body_row(grid, row_index, columns.clone(), options.focused))
+        .map(|row_index| body_row(grid, row_index, &columns, options))
         .collect();
-
+    let widths = columns
+        .iter()
+        .map(|index| Constraint::Length(grid.columns[*index].shown_width() as u16));
     let table = Table::new(body, widths)
-        .header(header)
+        .header(header_row(grid, &columns, header_height, options))
         .column_spacing(COLUMN_SPACING as u16);
     frame.render_widget(table, table_area);
 
@@ -106,10 +93,26 @@ pub fn render(
         grid,
         rows.start,
         rows.end,
-        columns.start,
-        columns.end,
+        window.start,
+        window.end,
         options.more_rows,
     )
+}
+
+/// The header over the visible `columns`: two lines when the types show.
+fn header_row(grid: &Grid, columns: &[usize], height: u16, options: &GridOptions) -> Row<'static> {
+    let cells = columns.iter().map(|index| {
+        header_cell(
+            &grid.columns[*index],
+            *index == grid.selected_column,
+            height > 1,
+            options,
+        )
+    });
+    Row::new(cells)
+        .height(height)
+        .bottom_margin(1)
+        .style(Style::new().bg(theme::SURFACE_RAISED))
 }
 
 /// One body row: its cells over the visible `columns`, striped, the selected
@@ -117,20 +120,24 @@ pub fn render(
 fn body_row(
     grid: &Grid,
     row_index: usize,
-    columns: std::ops::Range<usize>,
-    focused: bool,
+    columns: &[usize],
+    options: &GridOptions,
 ) -> Row<'static> {
     let selected_row = row_index == grid.selected_row;
     let cells: Vec<TableCell> = columns
+        .iter()
         .map(|column_index| {
             let cell = grid.rows[row_index]
-                .get(column_index)
+                .get(*column_index)
                 .unwrap_or(&Cell::Null);
-            let selected = selected_row && column_index == grid.selected_column && focused;
-            body_cell(cell, &grid.columns[column_index], selected)
+            let selected = selected_row && *column_index == grid.selected_column && options.focused;
+            let found = cell_matches(cell, options.needle);
+            body_cell(cell, &grid.columns[*column_index], selected, found)
         })
         .collect();
-    let style = if selected_row {
+    let style = if grid.marked_rows.contains(&row_index) {
+        theme::marked()
+    } else if selected_row {
         Style::new().bg(theme::SELECTION)
     } else if row_index % 2 == 1 {
         Style::new().bg(theme::STRIPE)
@@ -160,19 +167,20 @@ fn header_cell(
     typed: bool,
     options: &GridOptions,
 ) -> TableCell<'static> {
-    let sort_mark = match options.sort {
-        Some(sort) if sort.column == column.name => match sort.direction {
-            SortDirection::Ascending => " ↑",
-            SortDirection::Descending => " ↓",
-        },
-        _ => "",
+    let sort = options.sorts.iter().find(|sort| sort.column == column.name);
+    let sort_mark = match sort.map(|sort| sort.direction) {
+        Some(SortDirection::Ascending) => " ↑",
+        Some(SortDirection::Descending) => " ↓",
+        None => "",
     };
     let name_style = if selected && options.focused {
         Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
     } else {
         theme::bold()
     };
-    let room = column.width.saturating_sub(format::width(sort_mark));
+    let room = column
+        .shown_width()
+        .saturating_sub(format::width(sort_mark));
     let mut name_line = Line::from(vec![
         Span::styled(format::truncate(&column.name, room), name_style),
         Span::styled(
@@ -186,13 +194,17 @@ fn header_cell(
     let mut lines = vec![name_line];
     if typed {
         let data_type = column.data_type.clone().unwrap_or_default();
-        let key = if column.primary_key { "◆ " } else { "" };
+        let key = match (column.primary_key, column.foreign_key) {
+            (true, _) => "◆ ",
+            (false, true) => "→ ",
+            (false, false) => "",
+        };
         let mut type_line = Line::from(vec![
             Span::styled(key, Style::new().fg(theme::ACCENT)),
             Span::styled(
                 format::truncate(
                     &data_type.to_lowercase(),
-                    column.width.saturating_sub(format::width(key)),
+                    column.shown_width().saturating_sub(format::width(key)),
                 ),
                 theme::faint(),
             ),
@@ -205,8 +217,8 @@ fn header_cell(
     TableCell::from(lines)
 }
 
-fn body_cell(cell: &Cell, column: &GridColumn, selected: bool) -> TableCell<'static> {
-    let text = format::truncate(&format::cell_line(cell), column.width);
+fn body_cell(cell: &Cell, column: &GridColumn, selected: bool, found: bool) -> TableCell<'static> {
+    let text = format::truncate(&format::cell_line(cell), column.shown_width());
     let style = match cell {
         Cell::Null => theme::null(),
         Cell::Number(_) => Style::new().fg(theme::NUMBER),
@@ -214,6 +226,11 @@ fn body_cell(cell: &Cell, column: &GridColumn, selected: bool) -> TableCell<'sta
         Cell::Boolean(_) => Style::new().fg(theme::BOOLEAN),
         Cell::Nested(_) => Style::new().fg(theme::NESTED),
         Cell::Text(_) => Style::new(),
+    };
+    let style = if found {
+        style.patch(theme::found())
+    } else {
+        style
     };
     let mut line = Line::from(text);
     if column.numeric || matches!(cell, Cell::Number(_)) {
@@ -267,6 +284,14 @@ fn position_line(
             ),
             theme::muted(),
         ));
+    }
+    let hidden = grid.columns.len() - grid.shown_columns().len();
+    if hidden > 0 {
+        spans.push(Span::styled(format!("  ·  {hidden} hidden"), theme::key()));
+    }
+    if !grid.marked_rows.is_empty() {
+        let marked = format!("  ·  {} marked", grid.marked_rows.len());
+        spans.push(Span::styled(marked, theme::key()));
     }
     spans.push(Span::raw(" "));
     Line::from(spans)

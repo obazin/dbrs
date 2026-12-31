@@ -1,4 +1,4 @@
-//! The sidebar: the relations grouped under their schema, each with DuckDB's
+//! The schema panel: the relations grouped under their schema, each with DuckDB's
 //! estimate of its rows, and the filter above them.
 
 use ratatui::Frame;
@@ -7,26 +7,22 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
-use super::{panel, render_centered};
+use super::{numbered_title, panel, render_centered};
 use crate::application::{Application, Focus};
 use crate::catalog::{Relation, RelationKind};
 use crate::format;
 use crate::theme;
 
 pub fn render(frame: &mut Frame, area: Rect, application: &Application) {
-    let focused = application.focus == Focus::Sidebar;
-    let title = Line::from(vec![
-        Span::styled(" Relations ", theme::title(focused)),
-        Span::styled(
-            format!(
-                "{}/{} ",
-                application.visible.len(),
-                application.catalog.relations.len()
-            ),
-            theme::faint(),
-        ),
-    ]);
-    let block = panel(focused).title(title);
+    let focused = application.focus == Focus::Schema;
+    let mut title = numbered_title(Focus::Schema, "Schema", focused);
+    let shown = application.visible.len();
+    let count = match application.catalog.relations.len() {
+        total if total == shown => format!("({total}) "),
+        total => format!("({shown} of {total}) "),
+    };
+    title.push(Span::styled(count, theme::faint()));
+    let block = panel(focused).title(Line::from(title));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -63,7 +59,11 @@ pub fn render(frame: &mut Frame, area: Rect, application: &Application) {
 
     let (items, selected_line) = relation_items(application, list_area.width as usize, focused);
     let mut state = ListState::default().with_selected(Some(selected_line));
-    let highlight = Style::new().bg(theme::SELECTION);
+    let highlight = if focused {
+        Style::new().bg(theme::SELECTION)
+    } else {
+        Style::new()
+    };
     frame.render_stateful_widget(
         List::new(items).highlight_style(highlight),
         list_area,
@@ -72,7 +72,7 @@ pub fn render(frame: &mut Frame, area: Rect, application: &Application) {
 }
 
 /// The visible relations as list items, under a heading for each schema, and
-/// the line the sidebar's cursor is on.
+/// the line the panel's cursor is on.
 fn relation_items(
     application: &Application,
     width: usize,

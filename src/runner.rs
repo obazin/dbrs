@@ -1,11 +1,11 @@
 //! Runs queries in the background, one slot per thing the screen shows.
 //!
-//! Each slot (the selected relation's details, its row count, the data page,
-//! the summary, the SQL view's query) holds at most one running query. A new
-//! query in a slot cancels the one before it, and a result that arrives for a
-//! query no longer current is dropped, so the screen only ever shows the
-//! answer to the latest question. Dropping the runner, even in a panic,
-//! kills what still runs.
+//! Each slot (the selected relation's details, the rows on screen and their
+//! count, the summary, the plan, the counts of referencing rows) holds at most
+//! one running query. A new query in a slot cancels the one before it, and a
+//! result that arrives for a query no longer current is dropped, so the screen
+//! only ever shows the answer to the latest question. Dropping the runner, even
+//! in a panic, kills what still runs.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,11 +19,16 @@ use crate::query_output::QueryOutput;
 /// What a query is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Slot {
+    /// The structure of the current relation.
     Details,
+    /// The rows on screen: a relation's page, or a query's result.
+    Rows,
+    /// How many rows the statement on screen has in all.
     Count,
-    Page,
     Summary,
-    Query,
+    Plan,
+    /// How many rows reference the selected one, for each foreign key.
+    References,
 }
 
 /// A finished query.

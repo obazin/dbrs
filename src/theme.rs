@@ -65,6 +65,21 @@ pub fn null() -> Style {
     Style::new().fg(NULL).add_modifier(Modifier::ITALIC)
 }
 
+/// A condition or a sort above the rows.
+pub fn chip() -> Style {
+    Style::new().fg(KEY).bg(SURFACE_RAISED)
+}
+
+/// A row marked to be copied.
+pub fn marked() -> Style {
+    Style::new().bg(ACCENT_DEEP)
+}
+
+/// A value the search found.
+pub fn found() -> Style {
+    Style::new().fg(ACCENT).add_modifier(Modifier::UNDERLINED)
+}
+
 /// A badge: dark text on a coloured background.
 pub fn badge(background: Color) -> Style {
     Style::new()

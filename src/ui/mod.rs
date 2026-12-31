@@ -1,26 +1,34 @@
-//! Draws the explorer: a header naming the file, the sidebar of relations,
-//! the main panel with its tabs, a footer with the keys and the status, and
-//! the popups over them.
+//! Draws the explorer: the four numbered panels, the status line and the
+//! hint line under them, and the popups over them.
 //!
-//! Rendering takes the application mutably only to scroll: a grid moves its
-//! window of rows and columns so the selected cell stays on screen.
+//! Rendering takes the application mutably only for drawing state: a grid or
+//! the editor moves its window so that the cursor stays on screen, a popup
+//! stops scrolling at its end, and the sizes drawn are kept for the keys that
+//! resize a panel or move by a page.
 
+mod chart;
+mod editor;
+mod explain;
+mod forms;
 mod grid;
+mod help;
+mod highlight;
+mod history;
+mod layout;
 mod popup;
-mod schema;
+mod relations;
+mod results;
 mod sidebar;
-mod views;
-
-use std::path::Path;
+mod status;
+mod structure;
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Alignment, Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
-use crate::application::{Application, Focus, Loadable, StatusKind, Tab};
-use crate::catalog::RelationKind;
+use crate::application::{Application, DrawnSizes, Focus};
 use crate::format;
 use crate::runner::Slot;
 use crate::theme;
@@ -28,21 +36,54 @@ use crate::theme;
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 pub fn render(frame: &mut Frame, application: &mut Application) {
-    let [header, body, footer] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Fill(1),
-        Constraint::Length(1),
-    ])
-    .areas(frame.area());
-    let sidebar_width = (body.width / 4).clamp(26, 44);
-    let [sidebar_area, main_area] =
-        Layout::horizontal([Constraint::Length(sidebar_width), Constraint::Fill(1)]).areas(body);
-
-    render_header(frame, header, application);
-    sidebar::render(frame, sidebar_area, application);
-    render_main(frame, main_area, application);
-    render_footer(frame, footer, application);
+    let screen = frame.area();
+    let lines = application.editor.lines().len();
+    let divided = layout::divide(screen, application.focus, &application.panels, lines);
+    let Some(layout) = divided else {
+        render_too_small(frame, screen);
+        return;
+    };
+    let before = application.panels.drawn;
+    application.panels.drawn = DrawnSizes {
+        sidebar_width: layout
+            .schema
+            .map_or(before.sidebar_width, |area| area.width),
+        editor_height: layout
+            .editor
+            .map_or(before.editor_height, |area| area.height),
+        page_height: layout
+            .area_of(application.focus)
+            .map_or(before.page_height, |area| area.height.saturating_sub(2)),
+    };
+    if let Some(area) = layout.schema {
+        sidebar::render(frame, area, application);
+    }
+    if let Some(area) = layout.history {
+        history::render(frame, area, application);
+    }
+    if let Some(area) = layout.editor {
+        editor::render(frame, area, application);
+    }
+    if let Some(area) = layout.results {
+        results::render(frame, area, application);
+    }
+    status::render_status(frame, layout.status, application);
+    status::render_hints(frame, layout.hints, application);
     popup::render(frame, application);
+}
+
+fn render_too_small(frame: &mut Frame, screen: Rect) {
+    let text = format!(
+        "ddb-rs needs a terminal of at least {}x{}; this one is {}x{}",
+        layout::MINIMUM_WIDTH,
+        layout::MINIMUM_HEIGHT,
+        screen.width,
+        screen.height
+    );
+    let needed = Paragraph::new(text)
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true });
+    frame.render_widget(needed, screen);
 }
 
 pub(crate) fn spinner(application: &Application) -> &'static str {
@@ -54,6 +95,19 @@ pub(crate) fn panel(focused: bool) -> Block<'static> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(theme::border(focused))
+}
+
+/// The start of a numbered panel's title: ` 1 Schema `.
+pub(crate) fn numbered_title(panel: Focus, name: &str, focused: bool) -> Vec<Span<'static>> {
+    let number = if focused {
+        Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
+    } else {
+        theme::muted()
+    };
+    vec![
+        Span::styled(format!(" {} ", panel.number()), number),
+        Span::styled(format!("{name} "), theme::title(focused)),
+    ]
 }
 
 /// A short message in the middle of an area.
@@ -87,7 +141,7 @@ pub(crate) fn render_error(frame: &mut Frame, area: Rect, message: &str) {
             .lines()
             .map(|line| Line::styled(line.to_string(), theme::error())),
     );
-    let inner = area.inner(ratatui::layout::Margin::new(2, 1));
+    let inner = area.inner(Margin::new(2, 1));
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
@@ -118,216 +172,4 @@ pub(crate) fn render_waiting(
             Line::styled("esc cancels", theme::faint()),
         ],
     );
-}
-
-fn render_header(frame: &mut Frame, area: Rect, application: &Application) {
-    let file_name = application
-        .cli()
-        .database()
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let folder = application
-        .cli()
-        .database()
-        .parent()
-        .map(Path::display)
-        .map(|folder| folder.to_string())
-        .unwrap_or_default();
-    let tables = application
-        .catalog
-        .relations
-        .iter()
-        .filter(|relation| relation.kind == RelationKind::Table)
-        .count();
-    let views = application.catalog.relations.len() - tables;
-    let separator = Span::styled("  ·  ", theme::faint());
-    let mut left = vec![
-        Span::styled(" ◆ ddb-rs ", theme::badge(theme::ACCENT)),
-        Span::raw("  "),
-        Span::styled(file_name, theme::bold()),
-    ];
-    if let Some(size) = application.file_size {
-        left.push(separator.clone());
-        left.push(Span::raw(format::file_size(size)));
-    }
-    left.push(separator.clone());
-    left.push(Span::styled(
-        format!(
-            "{}, {} in {}",
-            format::counted(tables, "table", "tables"),
-            format::counted(views, "view", "views"),
-            format::counted(application.catalog.schema_count(), "schema", "schemas"),
-        ),
-        theme::muted(),
-    ));
-    left.push(separator);
-    left.push(Span::styled(
-        format!("DuckDB {}", application.version),
-        theme::muted(),
-    ));
-
-    let left = Line::from(left);
-    // The folder takes what the left side and the badge leave, if anything.
-    let room_for_folder = (area.width as usize).saturating_sub(left.width() + 18);
-    let right = Line::from(vec![
-        Span::styled(format::truncate(&folder, room_for_folder), theme::faint()),
-        Span::raw("  "),
-        Span::styled(" READ-ONLY ", theme::badge(theme::SUCCESS)),
-        Span::raw(" "),
-    ])
-    .right_aligned();
-
-    let style = Style::new().bg(theme::SURFACE);
-    frame.render_widget(Paragraph::new(left).style(style), area);
-    frame.render_widget(Paragraph::new(right), area);
-}
-
-fn render_footer(frame: &mut Frame, area: Rect, application: &Application) {
-    let mut spans = vec![Span::raw(" ")];
-    for (key, action) in key_hints(application) {
-        spans.push(Span::styled(*key, theme::key()));
-        spans.push(Span::styled(format!(" {action}   "), theme::muted()));
-    }
-    let style = Style::new().bg(theme::SURFACE);
-    frame.render_widget(Paragraph::new(Line::from(spans)).style(style), area);
-
-    if let Some(status) = status_line(application, area.width as usize) {
-        frame.render_widget(Paragraph::new(status.right_aligned()), area);
-    }
-}
-
-/// The keys the footer offers for what has the keys now: a popup, the
-/// filter, or the focused panel and its tab.
-fn key_hints(application: &Application) -> &'static [(&'static str, &'static str)] {
-    if application.popup.is_some() {
-        &[("↑↓", "scroll"), ("esc", "close")]
-    } else if application.filtering {
-        &[
-            ("type", "filter"),
-            ("↑↓", "move"),
-            ("⏎", "keep"),
-            ("esc", "clear"),
-        ]
-    } else {
-        match (application.focus, application.tab) {
-            (Focus::Sidebar, _) => &[
-                ("↑↓", "move"),
-                ("/", "filter"),
-                ("⏎", "open"),
-                ("1-4", "tabs"),
-                ("⇥", "focus"),
-                ("?", "help"),
-                ("q", "quit"),
-            ],
-            (Focus::Editor, _) => &[
-                ("F5", "run"),
-                ("esc", "results"),
-                ("⇥", "focus"),
-                ("^c", "quit"),
-            ],
-            (Focus::Main, Tab::Data) => &[
-                ("hjkl", "move"),
-                ("s", "sort"),
-                ("⏎", "row"),
-                ("r", "reload"),
-                ("⇥", "focus"),
-                ("?", "help"),
-            ],
-            (Focus::Main, Tab::Schema) => &[
-                ("↑↓", "columns"),
-                ("1-4", "tabs"),
-                ("⇥", "focus"),
-                ("?", "help"),
-            ],
-            (Focus::Main, Tab::Summary) => &[
-                ("⏎", "run · row"),
-                ("r", "rerun"),
-                ("esc", "cancel"),
-                ("?", "help"),
-            ],
-            (Focus::Main, Tab::Query) => &[
-                ("e", "edit"),
-                ("F5", "run"),
-                ("⏎", "row"),
-                ("hjkl", "move"),
-                ("?", "help"),
-            ],
-        }
-    }
-}
-
-/// The footer's right side: a spinner while a query runs, otherwise the last
-/// status, cut to half of the footer's `width`.
-fn status_line(application: &Application, width: usize) -> Option<Line<'static>> {
-    if application.any_running() {
-        Some(Line::from(vec![
-            Span::styled(spinner(application), Style::new().fg(theme::ACCENT)),
-            Span::styled(" working ", theme::muted()),
-        ]))
-    } else {
-        application.status.as_ref().map(|status| {
-            let style = match status.kind {
-                StatusKind::Information => theme::muted(),
-                StatusKind::Error => theme::error(),
-            };
-            let width = (width / 2).max(10);
-            Line::styled(format!("{} ", format::truncate(&status.text, width)), style)
-        })
-    }
-}
-
-fn render_main(frame: &mut Frame, area: Rect, application: &mut Application) {
-    let focused = matches!(application.focus, Focus::Main | Focus::Editor);
-    let mut tabs = vec![Span::raw(" ")];
-    for (position, tab) in Tab::ALL.iter().enumerate() {
-        let label = format!(" {} {} ", position + 1, tab.title());
-        if *tab == application.tab {
-            tabs.push(Span::styled(
-                label,
-                theme::badge(if focused { theme::ACCENT } else { theme::MUTED }),
-            ));
-        } else {
-            tabs.push(Span::styled(label, theme::muted()));
-        }
-        tabs.push(Span::raw(" "));
-    }
-    let mut block = panel(focused).title(Line::from(tabs));
-    if let Some(relation) = application.current_relation() {
-        let count = match &application.count {
-            Loadable::Ready(count) => format!("{} rows", format::grouped_count(*count)),
-            Loadable::Loading => "counting…".to_string(),
-            _ => String::new(),
-        };
-        let kind_style = match relation.kind {
-            RelationKind::Table => theme::muted(),
-            RelationKind::View => Style::new().fg(theme::VIEW),
-        };
-        block = block.title(
-            Line::from(vec![
-                Span::styled(relation.name.display(), theme::title(focused)),
-                Span::styled(format!("  {}  ", relation.kind.label()), kind_style),
-                Span::styled(count, theme::muted()),
-                Span::raw(" "),
-            ])
-            .right_aligned(),
-        );
-    }
-    let inner = block.inner(area);
-    let bottom = match application.tab {
-        Tab::Data => views::render_data(frame, inner, application),
-        Tab::Schema => {
-            schema::render(frame, inner, application);
-            None
-        }
-        Tab::Summary => views::render_summary(frame, inner, application),
-        Tab::Query => {
-            views::render_query(frame, inner, application);
-            None
-        }
-    };
-    if let Some(bottom) = bottom {
-        block = block.title_bottom(bottom.right_aligned());
-    }
-    frame.render_widget(block, area);
 }
