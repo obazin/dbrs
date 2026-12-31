@@ -12,15 +12,15 @@ Never change code to see whether the problem goes away. Each step below produces
 
 ## 1. Reproduce
 
-- Make the bug happen on demand, and write down the exact steps, input and environment: the database (its schema, the relation's names and values), the keys pressed, the terminal size, the duckdb CLI's version (`duckdb -version`).
-- Prefer the smallest reproduction that runs alone, in this order: a unit test in the module concerned; a test in `tests/` on the fixture of `tests/support/mod.rs`, extended with the case (`tests/explorer.rs` drives keys and renders the screen offscreen); the explorer by hand, `cargo run -- <file.duckdb>`, on a database written for the case with `duckdb <file> -c '<sql>'`.
-- What the CLI itself answers settles many questions: run the statement dbrs sends with the same flags, `duckdb -readonly -safe -no-init -json <file> -c '<sql>'`.
+- Make the bug happen on demand, and write down the exact steps, input and environment: the database (its schema, the relation's names and values), the keys pressed, the terminal size, the CLI's version (`duckdb -version`, `sqlite3 -version`).
+- Prefer the smallest reproduction that runs alone, in this order: a unit test in the module concerned; a test in `tests/` on the fixture of `tests/support/mod.rs`, extended with the case (`tests/explorer.rs` and `tests/sqlite_explorer.rs` drive keys and render the screen offscreen); the explorer by hand, `cargo run -- <file>`, on a database written for the case with `duckdb <file> -c '<sql>'` or `sqlite3 <file> '<sql>'`.
+- What the CLI itself answers settles many questions: run the statement dbrs sends with the same flags, `duckdb -readonly -safe -no-init -json <file> -c '<sql>'` or `sqlite3 -readonly -safe -init /dev/null -batch -bail -json <file> 'PRAGMA query_only = ON' ' <sql>'`.
 - A bug that cannot be reproduced is not fixed: report what was tried and what would be needed.
 
 ## 2. Gather evidence
 
-- Read the error whole: the status line, DuckDB's message, a panic's backtrace (`RUST_BACKTRACE=1`, set by the dev shell). The terminal is restored before the error prints.
-- Locate the layer the bug lives on (`.claude/rules/layers.md`): wrong SQL is `core::sql`'s or the engine's (`duckdb`); a wrong value from right JSON is `query_output`'s; right state drawn wrong is `ui`'s; a key doing the wrong thing is `application`'s; a hang or a stale result is `core::runner`'s or `core::cli`'s.
+- Read the error whole: the status line, the database's message, a panic's backtrace (`RUST_BACKTRACE=1`, set by the dev shell). The terminal is restored before the error prints.
+- Locate the layer the bug lives on (`.claude/rules/layers.md`): wrong SQL is `core::sql`'s or the engine's (`duckdb`, `sqlite`); a wrong value from right JSON is `query_output`'s; right state drawn wrong is `ui`'s; a key doing the wrong thing is `application`'s; a hang or a stale result is `core::runner`'s or `core::cli`'s.
 - Read the code the failing path runs, from the key or the entry point down, before forming any opinion.
 - Check what changed: `git log -p` on the files involved, and `git bisect` when the bug appeared between two known commits.
 
@@ -39,7 +39,7 @@ Follow `.claude/rules/testing.md`:
 2. Fix the cause, not the symptom: the smallest change that makes the test pass.
 3. Run the test, then the gates of `.claude/rules/quality-gates.md` (`just check`).
 4. Search for the same mistake elsewhere (ast-grep, `.claude/rules/code-search.md`) and fix each occurrence under its own test.
-5. A fix to `src/core/` or `src/duckdb/` goes through the `database-cli-reviewer` agent (`.claude/rules/read-only.md`).
+5. A fix to `src/core/`, `src/duckdb/` or `src/sqlite/` goes through the `database-cli-reviewer` agent (`.claude/rules/read-only.md`).
 6. Commit with a title saying what the fix changes (`.claude/rules/git.md`): `fix(sql): quote a sort column holding a double quote (#<number>)`.
 
 ## Forbidden

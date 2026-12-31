@@ -1,8 +1,9 @@
 # Every process dbrs starts is a database's CLI, started by `core::cli` with
-# the arguments its engine gives (`-readonly -safe -no-init -json` for duckdb):
+# the arguments its engine gives (`-readonly -safe -no-init -json` for duckdb,
+# `-readonly -safe -init /dev/null …` for sqlite3):
 # that is what keeps the opened file unchanged (`.claude/rules/read-only.md`). A
-# `Command` built anywhere else would run without those flags. The test fixture
-# that writes its database carries an `expect`.
+# `Command` built anywhere else would run without those flags. The test fixtures
+# that write their databases carry an `expect`.
 disallowed-methods = [
     { path = "std::process::Command::new", reason = "start the CLI through dbrs::core::cli::DatabaseCli, which opens the file read-only and without file system access" },
 ]

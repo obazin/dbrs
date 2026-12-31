@@ -1,6 +1,6 @@
 # dbrs
 
-A read-only DuckDB explorer for the terminal: a single Rust crate, a ratatui interface over the `duckdb` CLI, which it runs once per query with the file open read-only and without file system access. It links no database library. README.md describes what a user meets.
+A read-only DuckDB and SQLite explorer for the terminal: a single Rust crate, a ratatui interface over the `duckdb` and `sqlite3` CLIs, the one of the opened file, which it runs once per query with the file open read-only and without file system access. It links no database library. README.md describes what a user meets.
 
 ## Mandatory rules
 
@@ -30,4 +30,4 @@ Skills in `.claude/skills/`: `/implement-issue <#number>` takes an issue from br
 
 ## Commands
 
-Run everything inside the dev shell (`direnv` / `nix develop`): it carries the pinned toolchain, the `duckdb` CLI the tests run, and the audit's tools, and points git at `.githooks/`. `just --list` lists the recipes; `cargo run -- <file.duckdb>` runs the explorer.
+Run everything inside the dev shell (`direnv` / `nix develop`): it carries the pinned toolchain, the `duckdb` and `sqlite3` CLIs the tests run, and the audit's tools, and points git at `.githooks/`. `just --list` lists the recipes; `cargo run -- <file>` runs the explorer.

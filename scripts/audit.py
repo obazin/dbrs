@@ -139,6 +139,7 @@ DUPLICATION_MINIMUM_TOKENS = 70
 # the file of the engine that gives them.
 READ_ONLY_FLAGS = {
     "src/duckdb/mod.rs": ["-readonly", "-safe", "-no-init"],
+    "src/sqlite/mod.rs": ["-readonly", "-safe", "-init", "/dev/null", "PRAGMA query_only = ON"],
 }
 
 # Crates that would link a database instead of driving the CLI.

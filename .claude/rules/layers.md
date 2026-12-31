@@ -11,8 +11,8 @@ paths:
 
 - `application` holds the state and decides what each key does. It never draws.
 - `ui` draws the state with ratatui. What it changes is drawing state only (a grid's scroll window, the editor's look), never what the explorer shows or what runs.
-- `runner` runs the queries on their own threads, one slot per view, so the interface never waits on DuckDB; `application` polls it on each tick.
-- `core` holds what the engines share and names none of them; `duckdb` implements `core::engine::Engine`: the CLI's arguments, the statements that read its catalog, a page, a summary or a plan, and how its SQL differs.
+- `runner` runs the queries on their own threads, one slot per view, so the interface never waits on the database; `application` polls it on each tick.
+- `core` holds what the engines share and names none of them; `duckdb` and `sqlite` each implement `core::engine::Engine` and neither names the other: the CLI's arguments, the statements that read its catalog, a page, a summary or a plan, and how its SQL differs.
 - In `core`, `catalog` and `query_output` turn the CLI's JSON into types; `sql` writes the statements; `format` and `grid` turn values into text and columns without a ratatui widget.
 - Every colour and every style comes from `theme`.
 - Between `ratatui::init` and `ratatui::restore` (`src/main.rs`) the terminal belongs to ratatui: a message reaches the user through the status line, or once the terminal is restored.
