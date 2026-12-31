@@ -18,28 +18,29 @@ A result is read a row at a time and only up to the row limit, and no row is rea
 ### DuckDB
 
 ```sh
-duckdb -readonly -safe -no-init -json <file> -c <sql>
+duckdb -bail -readonly -no-init -json <file> -cmd "$LOCK" -cmd .safe_mode -c <sql>
 ```
 
 - `-readonly` opens the file read-only: a statement that writes (`INSERT`, `CREATE`, `DROP`, …) is refused by DuckDB.
-- `-safe` turns off file system access (`COPY … TO`, `ATTACH`, `read_csv`, installing extensions) and the dot commands that reach outside (`.shell`, `.output`), and locks the configuration so no statement turns them back on.
+- `$LOCK` is three settings, made once the file is open and before the query runs: file system access is turned off (`COPY … TO`, `ATTACH`, `read_csv`, installing extensions), the local file system is taken away, and the configuration is locked so no statement turns them back on. DuckDB's `-safe` option leaves the second out, and lets `COPY … TO` write over the opened file.
+- `.safe_mode` turns off the dot commands that reach outside (`.shell`, `.output`).
+- `-bail` stops a run that could not be locked.
 - `-no-init` skips `~/.duckdbrc`, which could change the output format.
+
+The disk being out of reach, a query that does not fit in the memory DuckDB allows itself, 80% of the machine's by default, fails instead of using temporary files.
 
 A run starts in about ten milliseconds, even on a file of several gigabytes.
 
 DuckDB lets several read-only processes share a file, but not a file another process holds open for writing: dbrs then stops at start with DuckDB's message, which names the process holding the lock.
 
-An encrypted file is recognised by its header, and dbrs asks for its password in the terminal before the interface opens, showing nothing of what is typed. The password is kept in memory while the file is open and reaches the CLI through its standard input: it is in no argument, no environment variable and no file. DuckDB takes a password from `ATTACH` only, which `-safe` refuses, so such a file runs another way:
+An encrypted file is recognised by its header, and dbrs asks for its password in the terminal before the interface opens, showing nothing of what is typed. The password is kept in memory while the file is open and reaches the CLI through its standard input: it is in no argument, no environment variable and no file. DuckDB takes a password from `ATTACH` only, which a locked run refuses, so such a file is opened another way, then locked the same:
 
 ```sh
 duckdb -bail -no-init -json :memory: -f /dev/stdin -cmd "$LOCK" -cmd .safe_mode -c <sql>
 ```
 
 - Standard input holds one `ATTACH … (READ_ONLY, …)` of the opened file, with the loading of extensions off, and what makes it the only database of the run.
-- `$LOCK` then turns off file system access as `-safe` does, takes the local file system away, so that the file cannot be attached again to write, and locks the configuration.
-- `.safe_mode` turns off the dot commands that reach outside.
-
-The disk being closed, a query that does not fit in memory fails instead of leaving decrypted rows there.
+- `-bail` also stops a run whose file did not open.
 
 A file encrypted with another cipher than DuckDB's default, GCM, is not opened. Encryption needs the `duckdb` CLI 1.4 or later.
 

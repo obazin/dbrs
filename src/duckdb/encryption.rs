@@ -1,5 +1,5 @@
 //! Encrypted DuckDB files. The CLI takes no password: only `ATTACH` does, which
-//! `-safe` refuses. So the run of an encrypted file is
+//! a locked run refuses. So the run of an encrypted file is
 //!
 //! ```sh
 //! duckdb -bail -no-init -json :memory: -f /dev/stdin -cmd "$LOCK" -cmd .safe_mode -c <sql>
@@ -7,10 +7,7 @@
 //!
 //! - the statements read from standard input attach the file, read-only, with
 //!   its password ([`unlock_statements`]);
-//! - `LOCK` then turns off file system access, takes the local file system
-//!   away and locks the configuration. Without the file system gone, DuckDB
-//!   would let the file be detached and attached again to write;
-//! - `.safe_mode` turns off the dot commands that reach outside, as `-safe` does.
+//! - the arguments after it lock the run, as they do any other ([`super::lock`]).
 //!
 //! The locks are arguments, so that a run whose password never comes is locked
 //! all the same, and `-bail` stops one whose file did not open.
@@ -20,14 +17,10 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
+use super::lock::locked_query;
 use crate::core::cli::QueryError;
 use crate::core::password::Password;
 use crate::core::sql::{quote_identifier, quote_literal};
-
-/// What makes the run as locked as `-safe` does, once the file is open.
-const LOCK: &str = "SET enable_external_access = false; \
-                    SET disabled_filesystems = 'LocalFileSystem'; \
-                    SET lock_configuration = true";
 
 /// Where the header keeps its flags: after a checksum of 8 bytes, `DUCK`, and
 /// the version of the storage in 8 bytes. The first bit says it is encrypted.
@@ -73,8 +66,8 @@ pub fn arguments(sql: &str) -> Vec<OsString> {
     let mut arguments: Vec<OsString> = ["-bail", "-no-init", "-json", ":memory:"]
         .map(OsString::from)
         .to_vec();
-    arguments.extend(["-f", "/dev/stdin", "-cmd", LOCK, "-cmd", ".safe_mode"].map(OsString::from));
-    arguments.extend(["-c".into(), sql.into()]);
+    arguments.extend(["-f", "/dev/stdin"].map(OsString::from));
+    arguments.extend(locked_query(sql));
     arguments
 }
 
@@ -127,31 +120,14 @@ fn key_text(typed: &str) -> String {
         .collect()
 }
 
-/// `printed` without the lines `.safe_mode` starts it with: it sets again what
-/// `LOCK` has locked, and says that it cannot.
-pub fn without_lock_notices(printed: &str) -> &str {
-    let mut message = printed;
-    while message.starts_with("Failed to execute query \"SET ") {
-        message = message.split_once('\n').map_or("", |(_, rest)| rest);
-    }
-    message
-}
-
-/// `message` with what DuckDB leaves out: that dbrs opens the default cipher
-/// only, the other not showing that a file was altered, and that the disk is
-/// closed, to a sort that does not fit in memory too.
-pub fn explained(message: &str) -> String {
-    if message.contains("without explicitly specifying the encryption cipher") {
-        return "the file is encrypted with another cipher than GCM: dbrs does not open it"
-            .to_string();
-    }
-    if message.contains("File system LocalFileSystem has been disabled") {
-        return format!(
-            "{message}\n\nA query of an encrypted file reaches no other file, nor the disk for \
-             what does not fit in memory."
-        );
-    }
-    message.to_string()
+/// What to say of a file whose cipher DuckDB only opens when told to, since it
+/// does not show that a file was altered.
+pub fn cipher_refusal(message: &str) -> Option<&'static str> {
+    // The start too: DuckDB quotes the query in the messages about it.
+    let is_refusal = message.starts_with("Catalog Error: Cannot open encrypted database")
+        && message.contains("without explicitly specifying the encryption cipher");
+    is_refusal
+        .then_some("the file is encrypted with another cipher than GCM: dbrs does not open it")
 }
 
 #[cfg(test)]
@@ -177,14 +153,5 @@ mod tests {
             "ATTACH 'it''s.db' AS \"it's\" (TYPE duckdb, READ_ONLY, ENCRYPTION_KEY 'a''b');";
         assert!(statements.contains(attach), "{statements}");
         assert!(statements.contains("USE \"it's\".main;"), "{statements}");
-    }
-
-    #[test]
-    fn the_notices_of_the_lock_are_left_out_of_a_message() {
-        let printed = "Failed to execute query \"SET a=false\": locked\n\
-                       Failed to execute query \"SET b=true\": locked\nBinder Error: x\ny";
-        assert_eq!(without_lock_notices(printed), "Binder Error: x\ny");
-        assert_eq!(without_lock_notices("Failed to execute query \"SET a"), "");
-        assert_eq!(without_lock_notices("Parser Error: y"), "Parser Error: y");
     }
 }

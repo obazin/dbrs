@@ -157,6 +157,11 @@ pub fn sqlite_fixture() -> Fixture {
 /// The DuckDB file of [`fixture`], encrypted. `key` is the password as DuckDB's
 /// SQL takes it, and `typed` as a person types it.
 pub fn encrypted_fixture(key: &str, typed: &str) -> Fixture {
+    encrypted_with_cipher("GCM", key, typed)
+}
+
+/// The same, encrypted with the cipher DuckDB calls `cipher`.
+pub fn encrypted_with_cipher(cipher: &str, key: &str, typed: &str) -> Fixture {
     let mut fixture = Fixture {
         folder: tempfile::tempdir().expect("a temporary folder"),
         engine: &Duckdb,
@@ -166,7 +171,7 @@ pub fn encrypted_fixture(key: &str, typed: &str) -> Fixture {
     let path = fixture.path();
     // The CLI's own cryptography only writes when told to.
     let script = format!(
-        "SET force_mbedtls_unsafe = 'true'; ATTACH '{}' AS explore (ENCRYPTION_KEY '{}'); USE explore; {DUCKDB_SCHEMA}",
+        "SET force_mbedtls_unsafe = 'true'; ATTACH '{}' AS explore (ENCRYPTION_KEY '{}', ENCRYPTION_CIPHER '{cipher}'); USE explore; {DUCKDB_SCHEMA}",
         path.display(),
         key.replace('\'', "''"),
     );

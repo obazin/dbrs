@@ -608,3 +608,40 @@ fn catalog_and_details(fixture: &support::Fixture) -> String {
         .unwrap();
     format!("{startup:?}\n{details:?}")
 }
+
+/// `-readonly -safe` leaves the paths of the opened file writable: its own, its
+/// WAL's and its temporary folder's.
+#[test]
+fn a_copy_cannot_overwrite_the_opened_file_nor_write_beside_it() {
+    let fixture = fixture();
+    let opened = fixture.path();
+    let opened = opened.display();
+    let before = std::fs::read(fixture.path()).unwrap();
+    let files = || std::fs::read_dir(fixture.folder()).unwrap().count();
+    let files_before = files();
+    for sql in [
+        format!("COPY (SELECT 'gone') TO '{opened}' (FORMAT csv, USE_TMP_FILE false)"),
+        format!(
+            "EXPLAIN ANALYZE COPY (SELECT 'gone') TO '{opened}' (FORMAT csv, USE_TMP_FILE false)"
+        ),
+        format!("COPY (SELECT 1) TO '{opened}.wal' (FORMAT csv, USE_TMP_FILE false)"),
+        format!("EXPORT DATABASE '{opened}.tmp'"),
+        format!(
+            "ATTACH ':memory:' AS empty; USE empty; DETACH explore; ATTACH '{opened}' AS again; CREATE TABLE again.extra(a INTEGER)"
+        ),
+        "RESET disabled_filesystems".to_string(),
+        "SET lock_configuration = false".to_string(),
+        ".shell echo out".to_string(),
+    ] {
+        let result = cli(&fixture).run(&sql, 10);
+        assert!(
+            before == std::fs::read(fixture.path()).unwrap(),
+            "{sql} changed the file"
+        );
+        assert_eq!(files(), files_before, "{sql} wrote a file");
+        assert!(
+            matches!(result, Err(QueryError::Database(_))),
+            "{sql}: {result:?}"
+        );
+    }
+}

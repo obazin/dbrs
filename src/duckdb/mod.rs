@@ -1,16 +1,17 @@
 //! DuckDB. Each query is a run of
-//! `duckdb -readonly -safe -no-init -json <file> -c <sql>`:
+//! `duckdb -bail -readonly -no-init -json <file> -cmd "$LOCK" -cmd .safe_mode -c <sql>`:
 //!
 //! - `-readonly` opens the file read-only, so a statement that writes fails;
-//! - `-safe` turns off file system access (`COPY … TO`, `ATTACH`, `read_csv`,
-//!   installing extensions), the dot commands that reach outside (`.shell`,
-//!   `.output`), and locks the configuration so no statement turns them back on;
-//! - `-no-init` skips `~/.duckdbrc`, which could change the output format.
+//! - `-no-init` skips `~/.duckdbrc`, which could change the output format;
+//! - `$LOCK` and `.safe_mode` take the file system and the dot commands that
+//!   reach outside away before the query runs ([`lock`]), and `-bail` stops a
+//!   run that could not be locked.
 //!
-//! An encrypted file is opened another way, as locked ([`encryption`]).
+//! An encrypted file is opened another way, and locked the same ([`encryption`]).
 
 pub mod catalog;
 pub mod encryption;
+pub mod lock;
 pub mod plan;
 pub mod statements;
 
@@ -50,10 +51,11 @@ impl Engine for Duckdb {
         if password.is_some() {
             return encryption::arguments(sql);
         }
-        let mut arguments: Vec<OsString> = ["-readonly", "-safe", "-no-init", "-json"]
+        let mut arguments: Vec<OsString> = ["-bail", "-readonly", "-no-init", "-json"]
             .map(OsString::from)
             .to_vec();
-        arguments.extend([database.into(), "-c".into(), sql.into()]);
+        arguments.push(database.into());
+        arguments.extend(lock::locked_query(sql));
         arguments
     }
 
@@ -66,7 +68,14 @@ impl Engine for Duckdb {
     }
 
     fn message(&self, printed: &str) -> String {
-        encryption::explained(encryption::without_lock_notices(printed))
+        let message = lock::without_notices(printed);
+        if let Some(refusal) = encryption::cipher_refusal(message) {
+            return refusal.to_string();
+        }
+        match lock::explanation(message) {
+            Some(explanation) => format!("{message}\n\n{explanation}"),
+            None => message.to_string(),
+        }
     }
 
     fn startup_statement(&self) -> String {

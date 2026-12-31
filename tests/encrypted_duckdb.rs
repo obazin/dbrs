@@ -10,7 +10,7 @@ use dbrs::core::password::Password;
 use dbrs::duckdb::{Duckdb, is_duckdb_file, is_encrypted, is_wrong_password};
 use dbrs::sqlite::is_sqlite_file;
 use support::explorer::*;
-use support::{Fixture, encrypted_fixture, fixture, sqlite_fixture};
+use support::{Fixture, encrypted_fixture, encrypted_with_cipher, fixture, sqlite_fixture};
 
 const PASSWORD: &str = "open sesame";
 
@@ -191,6 +191,23 @@ fn a_query_that_needs_the_disk_says_that_it_is_closed() {
     let fixture = encrypted_fixture(PASSWORD, PASSWORD);
     let message = refused(&fixture, "SELECT * FROM read_text('/etc/hosts')");
     assert!(message.contains("no other file, nor"), "{message}");
+}
+
+#[test]
+fn a_file_of_another_cipher_says_that_it_is_not_opened() {
+    let other = encrypted_with_cipher("CTR", PASSWORD, PASSWORD);
+    let message = refused(&other, "SELECT 1");
+    assert!(message.contains("another cipher than GCM"), "{message}");
+}
+
+/// DuckDB quotes the query in its message.
+#[test]
+fn a_query_that_quotes_the_cipher_message_keeps_its_own_error() {
+    let sql = "SELECT 'without explicitly specifying the encryption cipher', nosuch";
+    for fixture in [fixture(), encrypted_fixture(PASSWORD, PASSWORD)] {
+        let message = refused(&fixture, sql);
+        assert!(message.starts_with("Binder Error"), "{message}");
+    }
 }
 
 /// The lock leaves notices on the CLI's error output: they are no error of the

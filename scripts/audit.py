@@ -138,7 +138,9 @@ DUPLICATION_MINIMUM_TOKENS = 70
 # The flags every query's process runs with (`.claude/rules/read-only.md`), by
 # the file of the engine that gives them.
 READ_ONLY_FLAGS = {
-    "src/duckdb/mod.rs": ["-readonly", "-safe", "-no-init"],
+    "src/duckdb/mod.rs": ["-bail", "-readonly", "-no-init"],
+    "src/duckdb/encryption.rs": ["-bail", "-no-init"],
+    "src/duckdb/lock.rs": [".safe_mode"],
     "src/sqlite/mod.rs": ["-readonly", "-safe", "-init", "/dev/null", "PRAGMA query_only = ON"],
 }
 
