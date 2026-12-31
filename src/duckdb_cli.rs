@@ -89,6 +89,17 @@ impl DuckdbCli {
 
     /// Starts `sql`; the rows past `row_limit` in a result set stop the run.
     pub fn start(&self, sql: &str, row_limit: usize) -> Result<RunningQuery, QueryError> {
+        self.start_with(sql, OutputParser::new(row_limit))
+    }
+
+    /// Starts `sql`, whose output is one JSON document rather than rows: the
+    /// CLI prints a plan that way, whatever its output format. The end of the
+    /// document stops the run.
+    pub fn start_document(&self, sql: &str) -> Result<RunningQuery, QueryError> {
+        self.start_with(sql, OutputParser::document())
+    }
+
+    fn start_with(&self, sql: &str, parser: OutputParser) -> Result<RunningQuery, QueryError> {
         let mut child = self.command(sql).spawn().map_err(|error| {
             let executable = self.executable.display();
             if error.kind() == io::ErrorKind::NotFound {
@@ -116,7 +127,7 @@ impl DuckdbCli {
             cancelled: Arc::new(AtomicBool::new(false)),
             stdout,
             stderr_reader,
-            row_limit,
+            parser,
         })
     }
 
@@ -165,8 +176,9 @@ fn read_line<'buffer>(
 enum Reading {
     /// At the end of the output, which held whole results.
     Ended,
-    /// At the row limit, with rows still to come.
-    LimitReached,
+    /// Before the end, with all that was asked for: at the row limit, or at
+    /// the end of the document.
+    Stopped,
     /// On output that cannot be read: the message says why.
     Failed(String),
 }
@@ -189,7 +201,7 @@ fn read_output(stdout: ChildStdout, parser: &mut OutputParser) -> Reading {
         };
         match parser.feed_line(line) {
             Ok(Flow::Continue) => {}
-            Ok(Flow::LimitReached) => return Reading::LimitReached,
+            Ok(Flow::LimitReached | Flow::Complete) => return Reading::Stopped,
             Err(error) => return Reading::Failed(error),
         }
     }
@@ -264,7 +276,7 @@ pub struct RunningQuery {
     cancelled: Arc<AtomicBool>,
     stdout: ChildStdout,
     stderr_reader: JoinHandle<String>,
-    row_limit: usize,
+    parser: OutputParser,
 }
 
 impl RunningQuery {
@@ -278,7 +290,7 @@ impl RunningQuery {
     /// Reads the output to its end, or to the row limit, and waits for the
     /// process.
     pub fn finish(self) -> Result<QueryOutput, QueryError> {
-        let mut parser = OutputParser::new(self.row_limit);
+        let mut parser = self.parser;
         let reading = read_output(self.stdout, &mut parser);
         if reading != Reading::Ended {
             let _ = lock(&self.child).kill();
@@ -299,7 +311,7 @@ impl RunningQuery {
                 QueryError::Database(message.to_string())
             });
         }
-        if reading == Reading::LimitReached {
+        if reading == Reading::Stopped {
             return Ok(parser.finish());
         }
         let succeeded = status.map(|status| status.success()).unwrap_or(false);

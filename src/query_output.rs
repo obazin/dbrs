@@ -107,6 +107,8 @@ pub enum Flow {
     /// The current result set holds `row_limit` rows and another one came:
     /// stop reading.
     LimitReached,
+    /// The document is whole: what follows it is not read.
+    Complete,
 }
 
 /// The longest row ddb-rs reads, as the CLI prints it, over one line or
@@ -118,6 +120,8 @@ pub const MAX_ROW_BYTES: usize = 16 << 20;
 pub struct OutputParser {
     output: QueryOutput,
     row_limit: usize,
+    /// The output is one JSON document ([`OutputParser::document`]).
+    as_document: bool,
     /// A result set is open: its closing `]` has not been read yet.
     inside_result: bool,
     /// The lines read so far of a row a JSON column spreads over several.
@@ -131,16 +135,30 @@ impl OutputParser {
         OutputParser {
             output: QueryOutput::default(),
             row_limit,
+            as_document: false,
             inside_result: false,
             row: String::new(),
             scanner: JsonScanner::default(),
         }
     }
 
+    /// A parser for what the CLI does not print as rows, such as a plan: the
+    /// first JSON document of the output, whatever lines come before it. It
+    /// gives one row, whose only column, `document`, holds the text, and stops
+    /// there. A document is held to [`MAX_ROW_BYTES`], as a row is.
+    pub fn document() -> OutputParser {
+        let mut parser = OutputParser::new(1);
+        parser.as_document = true;
+        parser
+    }
+
     pub fn feed_line(&mut self, line: &str) -> Result<Flow, String> {
         let line = line.trim_end_matches(['\r', '\n']);
         if line.trim().is_empty() {
             return Ok(Flow::Continue);
+        }
+        if self.as_document {
+            return self.read_document_line(line);
         }
         let mut rest = line;
         if !self.inside_result {
@@ -155,6 +173,31 @@ impl OutputParser {
             }
         }
         self.read_row_line(rest)
+    }
+
+    fn read_document_line(&mut self, line: &str) -> Result<Flow, String> {
+        if self.row.is_empty() && !line.starts_with(['[', '{']) {
+            return Ok(Flow::Continue);
+        }
+        if self.row.len() + 1 + line.len() > MAX_ROW_BYTES {
+            return Err("the document is too long to show".to_string());
+        }
+        // The next statement's result can start on the line the document ends.
+        let end = line.char_indices().find_map(|(offset, character)| {
+            self.scanner.read(character);
+            let closed = matches!(character, ']' | '}') && self.scanner.depth == 0;
+            closed.then_some(offset + 1)
+        });
+        self.row.push_str(&line[..end.unwrap_or(line.len())]);
+        if end.is_none() {
+            self.row.push('\n');
+            return Ok(Flow::Continue);
+        }
+        self.output.result_sets.push(ResultSet {
+            columns: vec!["document".to_string()],
+            rows: vec![vec![Cell::Text(std::mem::take(&mut self.row))]],
+        });
+        Ok(Flow::Complete)
     }
 
     /// Reads `piece`, a row or one of the lines a JSON column spreads it
@@ -492,6 +535,26 @@ pub fn parse_output(text: &str) -> Result<QueryOutput, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_is_read_up_to_its_end_past_what_comes_before() {
+        let mut parser = OutputParser::document();
+        for line in ["┌─ Plan ─┐", "[", "  {\"name\": \"]}\"}"] {
+            assert_eq!(parser.feed_line(line), Ok(Flow::Continue));
+        }
+        assert!(parser.end().is_err());
+        assert_eq!(parser.feed_line("][{\"a\":1}]"), Ok(Flow::Complete));
+        let output = parser.finish();
+        let text = output.last().unwrap().rows[0][0].as_text().unwrap();
+        assert_eq!(text, "[\n  {\"name\": \"]}\"}\n]");
+    }
+
+    #[test]
+    fn a_document_past_the_longest_row_is_refused() {
+        let mut parser = OutputParser::document();
+        let line = format!("[\"{}", "a".repeat(MAX_ROW_BYTES));
+        assert!(parser.feed_line(&line).is_err());
+    }
 
     #[test]
     fn rows_keep_their_column_order_and_types() {

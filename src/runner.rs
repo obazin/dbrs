@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::duckdb_cli::{CancelHandle, DuckdbCli, QueryError};
+use crate::duckdb_cli::{CancelHandle, DuckdbCli, QueryError, RunningQuery};
 use crate::query_output::QueryOutput;
 
 /// What a query is for.
@@ -71,12 +71,27 @@ impl Runner {
 
     /// Starts `sql` in `slot`, cancelling what ran there.
     pub fn submit(&mut self, slot: Slot, sql: String, row_limit: usize) {
+        self.replace(slot, |cli| cli.start(&sql, row_limit));
+    }
+
+    /// As [`Runner::submit`], for a statement whose output is one document
+    /// ([`DuckdbCli::start_document`]).
+    pub fn submit_document(&mut self, slot: Slot, sql: String) {
+        self.replace(slot, |cli| cli.start_document(&sql));
+    }
+
+    /// Cancels what runs in `slot` and puts there the query `start` starts.
+    fn replace(
+        &mut self,
+        slot: Slot,
+        start: impl FnOnce(&DuckdbCli) -> Result<RunningQuery, QueryError>,
+    ) {
         self.cancel(slot);
         self.next_ticket += 1;
         let ticket = self.next_ticket;
         let started = Instant::now();
         let sender = self.sender.clone();
-        match self.cli.start(&sql, row_limit) {
+        match start(&self.cli) {
             Ok(query) => {
                 let cancel = query.cancel_handle();
                 thread::spawn(move || {
