@@ -1,5 +1,5 @@
 {
-  description = "ddb-rs — a read-only DuckDB explorer for the terminal, driving the duckdb CLI";
+  description = "ddb-rs — a read-only DuckDB and SQLite explorer for the terminal, driving their CLIs";
 
   # The toolchain pin lives in rust-projects, not here. Do not add a
   # rust-toolchain.toml: the dev shell materializes the shared one at the
@@ -34,7 +34,7 @@
           src = ./.;
 
           # ddb-rs links no database library: every query is a run of the
-          # duckdb CLI. The dev shell carries it for running the explorer and
+          # duckdb or the sqlite3 CLI. The dev shell carries both for running the explorer and
           # its tests, and the build for the integration tests.
           #
           # The audit's measuring tools (`scripts/audit.py`, `just audit`):
@@ -45,6 +45,7 @@
           # structurally (`.claude/rules/code-search.md`).
           extra = [
             pkgs.duckdb
+            pkgs.sqlite
             (pkgs.python3.withPackages (python: [ python.lizard ]))
             pkgs.cargo-llvm-cov
             pkgs.just
@@ -61,25 +62,34 @@
               git -C "$root" config core.hooksPath .githooks
             fi
           '';
-          nativeCheckInputs = [ pkgs.duckdb ];
+          nativeCheckInputs = [
+            pkgs.duckdb
+            pkgs.sqlite
+          ];
 
           meta = {
-            description = "Browse the tables, schema and data of a DuckDB file, read-only, in the terminal";
+            description = "Browse the tables, schema and data of a DuckDB or SQLite file, read-only, in the terminal";
             license = pkgs.lib.licenses.mit;
             mainProgram = "ddb-rs";
           };
         };
         unwrapped = project.packages.default;
 
-        # The package finds the same CLI on its PATH, so an installed ddb-rs
-        # works without a duckdb of its own (`--duckdb` still picks another).
+        # The package finds the same CLIs on its PATH, so an installed ddb-rs
+        # works without any of its own (`--duckdb` and `--sqlite` still pick
+        # others).
         # Wrapped apart from the build, which the clippy check reuses.
         wrapped = pkgs.symlinkJoin {
           name = "ddb-rs-${unwrapped.version}";
           paths = [ unwrapped ];
           nativeBuildInputs = [ pkgs.makeWrapper ];
           postBuild = ''
-            wrapProgram $out/bin/ddb-rs --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.duckdb ]}
+            wrapProgram $out/bin/ddb-rs --prefix PATH : ${
+              pkgs.lib.makeBinPath [
+                pkgs.duckdb
+                pkgs.sqlite
+              ]
+            }
           '';
           inherit (unwrapped) meta;
         };

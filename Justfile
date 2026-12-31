@@ -1,15 +1,15 @@
 # Recipes for ddb-rs. Run them inside the dev shell (direnv / nix develop):
-# it carries the pinned toolchain, the duckdb CLI the tests run, and the
-# audit's tools. `just --list` lists them.
+# it carries the pinned toolchain, the duckdb and sqlite3 CLIs the tests
+# run, and the audit's tools. `just --list` lists them.
 
-# Open the explorer on a DuckDB file (options pass through: --row-limit, --page-size)
+# Open the explorer on a DuckDB or SQLite file (options pass through: --row-limit, --page-size)
 run file *ARGS:
     cargo run -- "{{ file }}" {{ ARGS }}
 
 # Every gate a task passes before it is done (.claude/rules/quality-gates.md)
 check: test clippy fmt-check doc-check
 
-# Run the tests: unit tests, and the integration tests that drive the duckdb CLI
+# Run the tests: unit tests, and the integration tests that drive the duckdb and sqlite3 CLIs
 test:
     cargo test
 
@@ -50,7 +50,7 @@ coverage:
 audit *ARGS:
     python3 scripts/audit.py {{ ARGS }}
 
-# The package as Nix builds it: tests through nextest, the binary wrapped with the duckdb CLI
+# The package as Nix builds it: tests through nextest, the binary wrapped with both CLIs
 build:
     nix build
 

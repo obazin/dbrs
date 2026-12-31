@@ -1,6 +1,6 @@
 [package]
 name = "ddb-rs"
-description = "A read-only DuckDB explorer for the terminal, driving the duckdb CLI"
+description = "A read-only DuckDB and SQLite explorer for the terminal, driving their CLIs"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
