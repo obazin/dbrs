@@ -14,7 +14,7 @@ Never change code to see whether the problem goes away. Each step below produces
 
 - Make the bug happen on demand, and write down the exact steps, input and environment: the database (its schema, the relation's names and values), the keys pressed, the terminal size, the CLI's version (`duckdb -version`, `sqlite3 -version`).
 - Prefer the smallest reproduction that runs alone, in this order: a unit test in the module concerned; a test in `tests/` on the fixture of `tests/support/mod.rs`, extended with the case (`tests/explorer.rs` and `tests/sqlite_explorer.rs` drive keys and render the screen offscreen); the explorer by hand, `cargo run -- <file>`, on a database written for the case with `duckdb <file> -c '<sql>'` or `sqlite3 <file> '<sql>'`.
-- What the CLI itself answers settles many questions: run the statement dbrs sends with the same flags, `duckdb -readonly -safe -no-init -json <file> -c '<sql>'` or `sqlite3 -readonly -safe -init /dev/null -batch -bail -json <file> 'PRAGMA query_only = ON' ' <sql>'`.
+- What the CLI itself answers settles many questions: run the statement dbrs sends with the same flags, `duckdb -bail -readonly -no-init -json <file> -cmd "SET enable_external_access = false; SET disabled_filesystems = 'LocalFileSystem'; SET lock_configuration = true" -cmd .safe_mode -c '<sql>'` or `sqlite3 -readonly -safe -init /dev/null -batch -bail -json <file> 'PRAGMA query_only = ON' ' <sql>'`.
 - A bug that cannot be reproduced is not fixed: report what was tried and what would be needed.
 
 ## 2. Gather evidence
