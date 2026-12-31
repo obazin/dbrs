@@ -386,6 +386,7 @@ impl Application {
             Slot::Summary,
             Slot::Plan,
             Slot::References,
+            Slot::Estimates,
         ])
     }
 
@@ -422,7 +423,7 @@ impl Application {
             Slot::Details => self.details = Loadable::Failed("cancelled".into()),
             Slot::Summary => self.summary = Loadable::Idle,
             Slot::Plan => self.plan = Loadable::Idle,
-            Slot::References => {}
+            Slot::References | Slot::Estimates => {}
         }
     }
 

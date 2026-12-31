@@ -12,6 +12,14 @@ use crate::grid::Grid;
 /// The most text copied: terminals drop a longer one without a word.
 const LARGEST_COPY: usize = 1 << 20;
 
+/// Said of a value that was not read whole: a copy of its start would pass for
+/// all of it.
+const CUT_VALUE: &str = "only the start of a long value was read: it cannot be copied";
+
+fn is_cut(cell: &Cell) -> bool {
+    matches!(cell, Cell::Blob(blob) if !blob.is_whole())
+}
+
 impl Application {
     pub(super) fn copy(&mut self, text: String, what: &str) {
         if text.len() > LARGEST_COPY {
@@ -25,6 +33,10 @@ impl Application {
     pub(super) fn copy_cell(&mut self) {
         let selected = self.results.shown_grid().and_then(Grid::selected_cell);
         if let Some((_, cell)) = selected {
+            if is_cut(cell) {
+                self.refuse(CUT_VALUE);
+                return;
+            }
             let text = match cell {
                 Cell::Null => String::new(),
                 cell => format::cell_full(cell),
@@ -38,9 +50,11 @@ impl Application {
             .results
             .shown_grid()
             .and_then(|grid| grid.selected_cells())
-            .map(tab_separated);
-        if let Some(row) = row {
-            self.copy(row, "the row");
+            .map(|cells| (!cells.iter().any(is_cut)).then(|| tab_separated(cells)));
+        match row {
+            Some(Some(row)) => self.copy(row, "the row"),
+            Some(None) => self.refuse(CUT_VALUE),
+            None => {}
         }
     }
 
@@ -68,12 +82,16 @@ impl Application {
                     .collect()
             })
             .collect();
+        if rows.iter().flatten().any(is_cut) {
+            self.refuse(CUT_VALUE);
+            return;
+        }
         let rows: Vec<&[Cell]> = rows.iter().map(Vec::as_slice).collect();
         let table = self
             .browse()
             .and_then(Browse::relation_name)
             .map_or_else(|| quote_identifier("query"), qualified_name);
-        let text = copy_format.write(&table, &names, &rows);
+        let text = copy_format.write(self.engine(), &table, &names, &rows);
         let count = format::counted(rows.len(), "row", "rows");
         self.copy(text, &format!("{count} as {}", copy_format.name()));
     }

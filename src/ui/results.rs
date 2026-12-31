@@ -14,6 +14,7 @@ use super::{
 };
 use crate::application::{Application, Focus, Loadable, Tab};
 use crate::core::catalog::RelationKind;
+use crate::core::catalog::RowEstimate;
 use crate::core::runner::Slot;
 use crate::core::sql::browse::{Browse, SortDirection};
 use crate::format;
@@ -224,7 +225,7 @@ fn result_caption(application: &Application) -> String {
     text
 }
 
-/// SUMMARIZE, on request.
+/// The statistics of each column, on request.
 fn render_summary(
     frame: &mut Frame,
     area: Rect,
@@ -234,13 +235,22 @@ fn render_summary(
     let name = relation.name.display();
     let estimate = relation
         .estimated_rows
-        .map(|rows| format!(" (about {} rows)", format::grouped_count(rows)))
+        .map(|estimate| match estimate {
+            RowEstimate::About(rows) => format!(" (about {} rows)", format::grouped_count(rows)),
+            RowEstimate::MoreThan(rows) => {
+                format!(" (more than {} rows)", format::grouped_count(rows))
+            }
+        })
         .unwrap_or_default();
     let focused = application.focus == Focus::Results;
     let engine = application.engine();
     match &mut application.summary {
         Loadable::Idle => {
-            render_centered(frame, area, summary_invitation(name, &estimate));
+            render_centered(
+                frame,
+                area,
+                summary_invitation(engine.summary_heading(), name, &estimate),
+            );
             None
         }
         Loadable::Loading => {
@@ -264,13 +274,13 @@ fn render_summary(
     }
 }
 
-/// What the Summary tab shows before it runs: what SUMMARIZE reads, and how
-/// to start it.
-fn summary_invitation(name: String, estimate: &str) -> Vec<Line<'static>> {
+/// What the Summary tab shows before it runs: what it reads, and how to
+/// start it.
+fn summary_invitation(heading: &str, name: String, estimate: &str) -> Vec<Line<'static>> {
     vec![
         Line::from(vec![
             Span::styled(
-                "SUMMARIZE ",
+                format!("{heading} "),
                 Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
             ),
             Span::styled(name, theme::bold()),

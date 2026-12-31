@@ -38,6 +38,7 @@ pub fn literal(cell: &Cell) -> String {
         Cell::Number(number) if is_plain_number(number) => number.clone(),
         Cell::Number(text) | Cell::Text(text) => quote_literal(text),
         Cell::Nested(value) => quote_literal(&value.to_string()),
+        Cell::Blob(blob) => blob.literal(),
     }
 }
 

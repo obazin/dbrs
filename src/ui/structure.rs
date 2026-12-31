@@ -1,5 +1,5 @@
-//! The Structure tab: the relation's columns, its constraints and indexes, and
-//! the `CREATE` statement the database keeps for it.
+//! The Structure tab: the relation's columns, its constraints, indexes and
+//! triggers, and the `CREATE` statement the database keeps for it.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -77,8 +77,8 @@ pub fn render(frame: &mut Frame, area: Rect, application: &Application) {
     );
 }
 
-/// The lines under the columns: the relation's comment, its constraints and
-/// its indexes.
+/// The lines under the columns: the relation's comment, its constraints, its
+/// indexes and its triggers.
 fn notes(relation: &Relation, details: &RelationDetails) -> Vec<Line<'static>> {
     let mut notes: Vec<Line> = Vec::new();
     if let Some(comment) = &relation.comment {
@@ -105,17 +105,28 @@ fn notes(relation: &Relation, details: &RelationDetails) -> Vec<Line<'static>> {
         notes.push(Line::from(vec![
             Span::styled(format!("{kind:<12}"), Style::new().fg(theme::VIEW)),
             Span::styled(index.name.clone(), theme::bold()),
-            Span::styled(
-                index
-                    .definition
-                    .as_deref()
-                    .map(|definition| format!("  {definition}"))
-                    .unwrap_or_default(),
-                theme::muted(),
-            ),
+            Span::styled(one_line(index.definition.as_deref()), theme::muted()),
+        ]));
+    }
+    for trigger in &details.triggers {
+        notes.push(Line::from(vec![
+            Span::styled(format!("{:<12}", "trigger"), theme::key()),
+            Span::styled(trigger.name.clone(), theme::bold()),
+            Span::styled(one_line(trigger.definition.as_deref()), theme::muted()),
         ]));
     }
     notes
+}
+
+/// A definition after the name it belongs to, its lines and spaces brought
+/// together.
+fn one_line(definition: Option<&str>) -> String {
+    let words: Vec<&str> = definition.unwrap_or_default().split_whitespace().collect();
+    if words.is_empty() {
+        String::new()
+    } else {
+        format!("  {}", words.join(" "))
+    }
 }
 
 /// The table of columns: primary key mark, position, name, type, nullability,

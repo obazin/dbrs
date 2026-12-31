@@ -224,7 +224,7 @@ fn body_cell(cell: &Cell, column: &GridColumn, selected: bool, found: bool) -> T
         Cell::Number(_) => Style::new().fg(theme::NUMBER),
         Cell::Text(_) if column.numeric => Style::new().fg(theme::NUMBER),
         Cell::Boolean(_) => Style::new().fg(theme::BOOLEAN),
-        Cell::Nested(_) => Style::new().fg(theme::NESTED),
+        Cell::Nested(_) | Cell::Blob(_) => Style::new().fg(theme::NESTED),
         Cell::Text(_) => Style::new(),
     };
     let style = if found {

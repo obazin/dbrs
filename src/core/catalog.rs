@@ -33,14 +33,26 @@ impl RelationKind {
     }
 }
 
+/// How many rows a relation has, without counting them all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowEstimate {
+    About(u64),
+    /// The count stopped there.
+    MoreThan(u64),
+}
+
 /// A table or a view.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Relation {
     pub name: RelationName,
     pub kind: RelationKind,
     /// The engine's estimate; a view has none.
-    pub estimated_rows: Option<u64>,
+    pub estimated_rows: Option<RowEstimate>,
     pub column_count: u64,
+    /// The names of its columns, when the catalog gives them at start.
+    pub columns: Vec<String>,
+    /// The name each of its rows has a place under (`rowid`), if they have one.
+    pub row_identifier: Option<String>,
     /// The `CREATE` statement the database keeps for it.
     pub definition: Option<String>,
     pub comment: Option<String>,
@@ -54,6 +66,8 @@ impl Relation {
             kind,
             estimated_rows: None,
             column_count: 0,
+            columns: Vec::new(),
+            row_identifier: None,
             definition: None,
             comment: None,
         }
@@ -140,8 +154,10 @@ fn relations_from(result_set: &ResultSet) -> Vec<Relation> {
                 } else {
                     RelationKind::Table
                 },
-                estimated_rows: number("estimated_size"),
+                estimated_rows: number("estimated_size").map(RowEstimate::About),
                 column_count: number("column_count").unwrap_or_default(),
+                columns: names(result_set.cell(row, "columns")),
+                row_identifier: text("row_identifier"),
                 definition: text("sql"),
                 comment: text("comment").filter(|comment| !comment.is_empty()),
             }
@@ -257,22 +273,31 @@ pub struct Index {
     pub definition: Option<String>,
 }
 
+/// What runs when a table's rows change.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trigger {
+    pub name: String,
+    pub definition: Option<String>,
+}
+
 /// The structure of one relation.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RelationDetails {
     pub columns: Vec<Column>,
     pub constraints: Vec<Constraint>,
     pub indexes: Vec<Index>,
+    pub triggers: Vec<Trigger>,
 }
 
 impl RelationDetails {
     /// Reads three results: the columns; the constraints other than
-    /// `NOT NULL`, which shows on the columns; the indexes.
+    /// `NOT NULL`, which shows on the columns; the indexes; and, from an
+    /// engine that has some, the triggers.
     pub fn from_output(
         output: &QueryOutput,
         is_numeric_type: fn(&str) -> bool,
     ) -> Result<RelationDetails, String> {
-        let [columns, constraints, indexes] = output.result_sets.as_slice() else {
+        let [columns, constraints, indexes, rest @ ..] = output.result_sets.as_slice() else {
             return Err(format!(
                 "the details query gave {} results instead of 3",
                 output.result_sets.len()
@@ -324,6 +349,14 @@ impl RelationDetails {
                     definition: text(indexes, row, "sql"),
                 })
                 .collect(),
+            triggers: rest
+                .iter()
+                .flat_map(|triggers| triggers.rows.iter().map(move |row| (triggers, row)))
+                .map(|(triggers, row)| Trigger {
+                    name: text(triggers, row, "trigger_name").unwrap_or_default(),
+                    definition: text(triggers, row, "sql"),
+                })
+                .collect(),
         })
     }
 
@@ -369,7 +402,7 @@ mod tests {
         let relations = &startup.catalog.relations;
         assert_eq!(relations.len(), 2);
         assert_eq!(relations[0].kind, RelationKind::Table);
-        assert_eq!(relations[0].estimated_rows, Some(1234));
+        assert_eq!(relations[0].estimated_rows, Some(RowEstimate::About(1234)));
         assert_eq!(relations[1].kind, RelationKind::View);
         assert_eq!(relations[1].estimated_rows, None);
         assert_eq!(relations[1].comment, None);

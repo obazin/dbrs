@@ -8,6 +8,7 @@
 //! gigabytes, and runs apart from the others: a query that is no longer
 //! wanted is cancelled by killing its process.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read};
@@ -19,7 +20,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::engine::Engine;
-use super::query_output::{Flow, MAX_ROW_BYTES, OutputParser, QueryOutput, row_too_long};
+use super::query_output::{Flow, MAX_ROW_BYTES, Notation, OutputParser, QueryOutput, row_too_long};
 
 /// Why a query gave no result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +103,7 @@ impl DatabaseCli {
 
     /// Starts `sql`; the rows past `row_limit` in a result set stop the run.
     pub fn start(&self, sql: &str, row_limit: usize) -> Result<RunningQuery, QueryError> {
+        self.check(sql)?;
         self.start_with(
             self.engine.arguments(&self.database_argument(), sql),
             OutputParser::new(self.engine.notation(), row_limit),
@@ -111,11 +113,20 @@ impl DatabaseCli {
     /// Starts the reading of the plan of `sql`, which runs when `analyze` is
     /// set.
     pub fn start_plan(&self, sql: &str, analyze: bool) -> Result<RunningQuery, QueryError> {
+        self.check(sql)?;
         self.start_with(
             self.engine
                 .plan_arguments(&self.database_argument(), sql, analyze),
             self.engine.plan_parser(),
         )
+    }
+
+    /// Refuses what the engine's read-only flags would let through.
+    fn check(&self, sql: &str) -> Result<(), QueryError> {
+        match self.engine.refusal(sql) {
+            Some(reason) => Err(QueryError::Database(reason)),
+            None => Ok(()),
+        }
     }
 
     fn start_with(
@@ -153,7 +164,7 @@ impl DatabaseCli {
             stdout,
             stderr_reader,
             parser,
-            program,
+            engine: self.engine,
         })
     }
 
@@ -173,13 +184,15 @@ const MAX_LINE_BYTES: usize = MAX_ROW_BYTES + 3;
 
 /// Reads the next line of the CLI's output into `buffer`, without its line
 /// end; `None` at the end of the output. It reads no more than
-/// [`MAX_LINE_BYTES`] of a line: past that, or on a byte that is not UTF-8,
+/// [`MAX_LINE_BYTES`] of a line: past that, or on a byte that is not UTF-8
+/// where the engine writes nothing else,
 /// the line is an error.
 fn read_line<'buffer>(
     reader: &mut impl BufRead,
     buffer: &'buffer mut Vec<u8>,
-    program: &str,
-) -> Result<Option<&'buffer str>, String> {
+    notation: Notation,
+) -> Result<Option<Cow<'buffer, str>>, String> {
+    let program = notation.program;
     buffer.clear();
     let read = reader
         .take(MAX_LINE_BYTES as u64 + 1)
@@ -193,8 +206,11 @@ fn read_line<'buffer>(
     } else if buffer.len() > MAX_LINE_BYTES {
         return Err(row_too_long());
     }
+    if notation.any_bytes {
+        return Ok(Some(String::from_utf8_lossy(buffer)));
+    }
     std::str::from_utf8(buffer)
-        .map(Some)
+        .map(|line| Some(Cow::Borrowed(line)))
         .map_err(|error| format!("cannot read the {program} CLI's output: {error}"))
 }
 
@@ -213,11 +229,11 @@ enum Reading {
 /// Reads the CLI's output into `parser` until it ends, the row limit stops
 /// it, or a line cannot be read. Returning closes `stdout`, so a CLI still
 /// writing learns that nothing reads it before it is killed.
-fn read_output(stdout: ChildStdout, parser: &mut OutputParser, program: &str) -> Reading {
+fn read_output(stdout: ChildStdout, parser: &mut OutputParser, notation: Notation) -> Reading {
     let mut reader = BufReader::new(stdout);
     let mut buffer = Vec::new();
     loop {
-        let line = match read_line(&mut reader, &mut buffer, program) {
+        let line = match read_line(&mut reader, &mut buffer, notation) {
             Ok(Some(line)) => line,
             Ok(None) => {
                 return parser
@@ -226,7 +242,7 @@ fn read_output(stdout: ChildStdout, parser: &mut OutputParser, program: &str) ->
             }
             Err(error) => return Reading::Failed(error),
         };
-        match parser.feed_line(line) {
+        match parser.feed_line(&line) {
             Ok(Flow::Continue) => {}
             Ok(Flow::LimitReached | Flow::Complete) => return Reading::Stopped,
             Err(error) => return Reading::Failed(error),
@@ -304,8 +320,7 @@ pub struct RunningQuery {
     stdout: ChildStdout,
     stderr_reader: JoinHandle<String>,
     parser: OutputParser,
-    /// The CLI's name, for the messages.
-    program: &'static str,
+    engine: &'static dyn Engine,
 }
 
 impl RunningQuery {
@@ -320,7 +335,8 @@ impl RunningQuery {
     /// process.
     pub fn finish(self) -> Result<QueryOutput, QueryError> {
         let mut parser = self.parser;
-        let reading = read_output(self.stdout, &mut parser, self.program);
+        let program = self.engine.program();
+        let reading = read_output(self.stdout, &mut parser, self.engine.notation());
         if reading != Reading::Ended {
             let _ = lock(&self.child).kill();
         }
@@ -337,7 +353,7 @@ impl RunningQuery {
             return Err(if message.is_empty() {
                 QueryError::Output(error)
             } else {
-                QueryError::Database(message.to_string())
+                QueryError::Database(self.engine.message(message))
             });
         }
         if reading == Reading::Stopped {
@@ -347,9 +363,9 @@ impl RunningQuery {
         if !succeeded {
             let message = stderr.trim();
             return Err(QueryError::Database(if message.is_empty() {
-                format!("the {} CLI stopped without a message", self.program)
+                format!("the {program} CLI stopped without a message")
             } else {
-                message.to_string()
+                self.engine.message(message)
             }));
         }
         Ok(parser.finish())
@@ -416,18 +432,21 @@ mod tests {
         text.extend_from_slice(b"\nnext");
         let mut reader = io::Cursor::new(text);
         let mut buffer = Vec::new();
-        let line = read_line(&mut reader, &mut buffer, "duckdb")
+        let line = read_line(&mut reader, &mut buffer, Duckdb.notation())
             .unwrap()
             .unwrap();
         assert_eq!(line.len(), MAX_LINE_BYTES);
         assert_eq!(
-            read_line(&mut reader, &mut buffer, "duckdb"),
-            Ok(Some("next"))
+            read_line(&mut reader, &mut buffer, Duckdb.notation()),
+            Ok(Some("next".into()))
         );
-        assert_eq!(read_line(&mut reader, &mut buffer, "duckdb"), Ok(None));
+        assert_eq!(
+            read_line(&mut reader, &mut buffer, Duckdb.notation()),
+            Ok(None)
+        );
 
         let mut reader = io::Cursor::new(vec![b'a'; MAX_LINE_BYTES + 1]);
-        assert!(read_line(&mut reader, &mut buffer, "duckdb").is_err());
+        assert!(read_line(&mut reader, &mut buffer, Duckdb.notation()).is_err());
     }
 
     #[test]

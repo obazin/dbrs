@@ -25,7 +25,7 @@ use crate::core::sql::qualified_name;
 #[derive(Debug)]
 pub struct Duckdb;
 
-const NOTATION: Notation = Notation { program: "duckdb" };
+const NOTATION: Notation = Notation::plain("duckdb");
 
 impl Engine for Duckdb {
     fn name(&self) -> &'static str {
@@ -89,6 +89,10 @@ impl Engine for Duckdb {
         _details: Option<&RelationDetails>,
     ) -> Result<String, String> {
         Ok(format!("SUMMARIZE {}", qualified_name(relation)))
+    }
+
+    fn summary_heading(&self) -> &'static str {
+        "SUMMARIZE"
     }
 
     fn plan_arguments(&self, database: &Path, sql: &str, analyze: bool) -> Vec<OsString> {

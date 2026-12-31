@@ -1,14 +1,21 @@
 # ddb-rs
 
-A read-only DuckDB explorer for the terminal. Open a `.duckdb` file and browse its schemas, tables and views: page through the rows, sort and filter them, follow foreign keys, read the structure, summarize or chart a table, explain a query, or run your own SQL. The layout and many of the keys come from [PostuiSQL](https://github.com/Kittease/PostuiSQL), a PostgreSQL client.
+A read-only DuckDB and SQLite explorer for the terminal. Open a database file and browse its schemas, tables and views: page through the rows, sort and filter them, follow foreign keys, read the structure, summarize or chart a table, explain a query, or run your own SQL. The layout and many of the keys come from [PostuiSQL](https://github.com/Kittease/PostuiSQL), a PostgreSQL client.
 
 ```sh
 ddb-rs path/to/file.duckdb
+ddb-rs path/to/file.sqlite
 ```
+
+The file's first bytes say which database it is, whatever its name. Both have the same views and the same keys.
 
 ## How it works
 
-ddb-rs links no database library and calls no foreign code. Every query is one run of the `duckdb` CLI:
+ddb-rs links no database library and calls no foreign code. Every query is one run of the database's own CLI, `duckdb` or `sqlite3`, in its own process: moving to another table, or pressing `esc`, kills the query that is no longer wanted. The interface never waits on the database.
+
+A result is read a row at a time and only up to the row limit, and no row is read past 16 MiB as the CLI prints it, so what a result holds is bounded by the row limit times 16 MiB whatever the file holds. A longer row fails its query with a message saying so. Of the database's error message, the first 64 KiB show.
+
+### DuckDB
 
 ```sh
 duckdb -readonly -safe -no-init -json <file> -c <sql>
@@ -18,23 +25,43 @@ duckdb -readonly -safe -no-init -json <file> -c <sql>
 - `-safe` turns off file system access (`COPY … TO`, `ATTACH`, `read_csv`, installing extensions) and the dot commands that reach outside (`.shell`, `.output`), and locks the configuration so no statement turns them back on.
 - `-no-init` skips `~/.duckdbrc`, which could change the output format.
 
-A run starts in about ten milliseconds, even on a file of several gigabytes, and each query runs in its own process: moving to another table, or pressing `esc`, kills the query that is no longer wanted. The interface never waits on DuckDB.
-
-A result is read a row at a time and only up to the row limit, and no row is read past 16 MiB as the CLI prints it, so what a result holds is bounded by the row limit times 16 MiB whatever the file holds. A longer row fails its query with a message saying so. Of DuckDB's error message, the first 64 KiB show.
+A run starts in about ten milliseconds, even on a file of several gigabytes.
 
 DuckDB lets several read-only processes share a file, but not a file another process holds open for writing: ddb-rs then stops at start with DuckDB's message, which names the process holding the lock.
+
+### SQLite
+
+```sh
+sqlite3 -readonly -safe -init /dev/null -batch -bail -json -cmd '.timeout 5000' <file> 'PRAGMA query_only = ON' ' <sql>'
+```
+
+- `-readonly` opens the file read-only: a statement that writes is refused by SQLite.
+- `-safe` turns off what reaches other files: `ATTACH`, `VACUUM INTO`, `readfile()`, `writefile()`, loading extensions, and the dot commands that do (`.shell`, `.output`).
+- `query_only` refuses every write, to temporary tables too.
+- `-init /dev/null` skips `~/.sqliterc`, which could change the output format, and `.timeout` waits up to five seconds for another process to finish writing.
+
+Safe mode lets two tables through that reach other files, `fsdir` and `zipfile`. ddb-rs runs no statement that names them, nor one that names what could get around the check (`sha1_query`, `sha3_query`, `query_only`, `writable_schema`) or holds a variable (`$a`, `@a`, `:a`), which would have no value. This goes for a column of that name too: its table still opens, but sorting or filtering by it is refused. A file that holds a virtual table defined with `fsdir` or `zipfile` is not opened, since reading that table can read another file.
+
+Beside a database in WAL mode, SQLite itself may leave its `-shm` and `-wal` files, and it cannot open one without them in a folder it cannot write to. The database file does not change.
+
+What SQLite does differently shows:
+
+- A table's rows are counted at start up to 10,000, then `10k+` shows until the table is opened: SQLite keeps no estimate.
+- A blob reads as `X'00FF'`. Of one longer than 16 KiB only the start is read, and it cannot be copied or filtered by. In a query of your own, a blob of ASCII characters only reads as text, and a number shows with the digits the CLI prints. A character that is not valid UTF-8 shows, and copies, as `�`; a text that holds one cannot be filtered by.
+- A plan has no estimated rows. Measuring gives each step its rows and, when the CLI counts the processor's cycles, its share of the time.
+- Summary takes at most 200 columns, and reads the table once, then once more for each column.
 
 ## The screen
 
 Four numbered panels, then a status line (the mode, the file, what is open, how the last query went) and a line with the most useful keys. It needs a terminal of at least 60x16.
 
-- **1 Schema**: the tables (`▦`) and views (`◫`) grouped by schema, each with DuckDB's estimate of its rows. `/` filters them by name.
+- **1 Schema**: the tables (`▦`) and views (`◫`) grouped by schema, each with an estimate of its rows. `/` filters them by name.
 - **2 History**: the statements run in this session, and the text you left in the SQL panel without running it. It is not kept once ddb-rs quits.
 - **3 SQL**: the statement whose rows show. Opening a table writes its `SELECT` here, and sorting or filtering rewrites it, so what you read is always what ran. Edit it with vim's keys and `⏎` to run your own; a filter or a sort then applies on top of your query.
 - **4 Results**, with six tabs:
   - **Results**: the rows, with the filters and sorts above them. A table's rows are read 200 at a time as you scroll; a query of your own stops at `--row-limit` rows.
-  - **Structure**: the columns with their type, nullability, default and comment; the constraints and indexes; the `CREATE` statement.
-  - **Summary**: DuckDB's `SUMMARIZE` (minimum, maximum, distinct values, nulls, average, quartiles per column), run on `⏎` because it reads every row.
+  - **Structure**: the columns with their type, nullability, default and comment; the constraints, indexes and triggers; the `CREATE` statement.
+  - **Summary**: the minimum, maximum, distinct values, nulls, average and quartiles of each column (DuckDB's `SUMMARIZE`), run on `⏎` because it reads every row.
   - **Chart**: the loaded rows as bars or as a line.
   - **Explain**: the plan of the SQL panel's statement as a tree. `a` runs the statement and measures each step.
   - **Relations**: the current table between those it references and those that reference it.
@@ -91,7 +118,7 @@ On a short terminal, Schema and History share the left side: the one without the
 | `F` | the filter builder |
 | `X` | clear the filters and the sort |
 | `/` `n` `N` | find in the loaded rows, next, previous |
-| `⏎` `K` | the row, the value in full |
+| `⏎` `K` | the row, the value in full, a JSON text indented |
 | `y` `yy` | copy the value, the row |
 | `space` | mark the row, for `:copy` |
 | `gd` | go to the row a foreign key references |
@@ -110,7 +137,7 @@ On a short terminal, Schema and History share the left side: the one without the
 
 | Commands, after `:` | |
 | --- | --- |
-| `:copy csv`, `json`, `sql` or `tsv` | copy the marked rows, or all the loaded ones |
+| `:copy csv`, `json`, `markdown`, `sql` or `tsv` | copy the marked rows, or all the loaded ones |
 | `:explain`, `:explain analyze` | the plan of the SQL; `analyze` runs it to measure it |
 | `:help` | the keys and the commands |
 | `:history` | go to the statements of this session |
@@ -127,18 +154,19 @@ Copying goes through the terminal (OSC 52), which may have to allow it, and stop
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--duckdb <path>` | `duckdb` on the `PATH` (or `$DDB_DUCKDB`) | the CLI to run |
+| `--duckdb <path>` | `duckdb` on the `PATH` (or `$DDB_DUCKDB`) | the CLI to run for a DuckDB file |
+| `--sqlite <path>` | `sqlite3` on the `PATH` (or `$DDB_SQLITE`) | the CLI to run for a SQLite file |
 | `--row-limit <rows>` | 1000 | rows kept of the result of a query you write |
 | `--page-size <rows>` | 200 | rows of a table or view read at a time |
 
-The CLI must be at least as recent as the DuckDB that wrote the file.
+The `duckdb` CLI must be at least as recent as the DuckDB that wrote the file, and `sqlite3` must be 3.38 or later.
 
 ## Building
 
-The dev shell (`direnv allow`, or `nix develop`) carries the Rust toolchain and the `duckdb` CLI:
+The dev shell (`direnv allow`, or `nix develop`) carries the Rust toolchain and the `duckdb` and `sqlite3` CLIs:
 
 ```sh
 cargo run -- path/to/file.duckdb
-cargo test        # the integration tests run the duckdb CLI on a temporary database
-nix build         # the package, its binary wrapped with the duckdb CLI on its PATH
+cargo test        # the integration tests run both CLIs on temporary databases
+nix build         # the package, its binary wrapped with both CLIs on its PATH
 ```

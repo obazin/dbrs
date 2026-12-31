@@ -6,10 +6,11 @@ use std::ffi::OsString;
 use std::fmt::Debug;
 use std::path::Path;
 
-use super::catalog::{Relation, RelationDetails, RelationName, Startup};
+use super::catalog::{Catalog, Relation, RelationDetails, RelationName, RowEstimate, Startup};
 use super::plan::Plan;
 use super::query_output::{Cell, Notation, OutputParser, QueryOutput};
 use super::sql::browse::{Browse, Operator};
+use super::sql::literal;
 
 pub trait Engine: Debug + Send + Sync {
     /// Its name, as a person writes it.
@@ -30,6 +31,17 @@ pub trait Engine: Debug + Send + Sync {
     /// How the CLI writes what JSON has no word for.
     fn notation(&self) -> Notation;
 
+    /// Why `sql` must not run, where the CLI's own flags would let it reach
+    /// the file system.
+    fn refusal(&self, _sql: &str) -> Option<String> {
+        None
+    }
+
+    /// The CLI's error message, without what only makes sense in a shell.
+    fn message(&self, printed: &str) -> String {
+        printed.to_string()
+    }
+
     // ── The catalog ─────────────────────────────────────────────────────
 
     /// Reads what the explorer needs to start.
@@ -41,6 +53,18 @@ pub trait Engine: Debug + Send + Sync {
     fn details_statement(&self, relation: &RelationName) -> String;
 
     fn read_details(&self, output: &QueryOutput) -> Result<RelationDetails, String>;
+
+    /// Counts the relations of a catalog that comes without an estimate of
+    /// their rows, up to a limit for each; `None` when there is nothing to
+    /// count.
+    fn estimates_statement(&self, _catalog: &Catalog) -> Option<String> {
+        None
+    }
+
+    /// The position in the catalog of each relation counted, and its rows.
+    fn read_estimates(&self, _output: &QueryOutput) -> Vec<(usize, RowEstimate)> {
+        Vec::new()
+    }
 
     // ── The statements behind the views ─────────────────────────────────
 
@@ -62,6 +86,11 @@ pub trait Engine: Debug + Send + Sync {
         details: Option<&RelationDetails>,
     ) -> Result<String, String>;
 
+    /// What a summary is called, before the relation's name.
+    fn summary_heading(&self) -> &'static str {
+        "Summary of"
+    }
+
     /// The CLI's arguments to give the plan of `sql`, measured by running it
     /// when `analyze` is set.
     fn plan_arguments(&self, database: &Path, sql: &str, analyze: bool) -> Vec<OsString>;
@@ -82,4 +111,9 @@ pub trait Engine: Debug + Send + Sync {
     /// The value to compare a column with to find the rows that show `cell`,
     /// or why there is none.
     fn comparable(&self, cell: &Cell) -> Result<Cell, &'static str>;
+
+    /// `cell` as this engine's SQL writes it, to insert it somewhere else.
+    fn literal(&self, cell: &Cell) -> String {
+        literal(cell)
+    }
 }

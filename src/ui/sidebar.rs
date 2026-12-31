@@ -9,7 +9,7 @@ use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
 use super::{numbered_title, panel, render_centered};
 use crate::application::{Application, Focus};
-use crate::core::catalog::{Relation, RelationKind};
+use crate::core::catalog::{Relation, RelationKind, RowEstimate};
 use crate::format;
 use crate::theme;
 
@@ -133,7 +133,10 @@ fn relation_line(
     };
     let count = relation
         .estimated_rows
-        .map(format::compact_count)
+        .map(|estimate| match estimate {
+            RowEstimate::About(rows) => format::compact_count(rows),
+            RowEstimate::MoreThan(rows) => format!("{}+", format::compact_count(rows)),
+        })
         .unwrap_or_default();
     let prefix_width = 5;
     let name_room = width.saturating_sub(prefix_width + format::width(&count) + 2);

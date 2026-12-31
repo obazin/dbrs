@@ -32,6 +32,7 @@ pub enum Operator {
     LessOrEqual,
     Greater,
     GreaterOrEqual,
+    Like,
     /// `ILIKE`: as `LIKE`, in any letter case.
     LikeInAnyCase,
     IsNull,
@@ -47,6 +48,7 @@ impl Operator {
             Operator::LessOrEqual => "<=",
             Operator::Greater => ">",
             Operator::GreaterOrEqual => ">=",
+            Operator::Like => "LIKE",
             Operator::LikeInAnyCase => "ILIKE",
             Operator::IsNull => "IS NULL",
             Operator::IsNotNull => "IS NOT NULL",
@@ -85,6 +87,9 @@ impl Condition {
     ) -> Result<Condition, &'static str> {
         let value = match cell {
             Cell::Nested(_) => return Err("a nested value cannot be compared as it shows"),
+            Cell::Blob(blob) if !blob.is_whole() => {
+                return Err("only the start of this value was read");
+            }
             Cell::Text(text) if text.contains('\0') => {
                 return Err("a value holding a NUL character cannot be compared");
             }

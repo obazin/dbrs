@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use super::{Application, Loadable, Outcome, Popup, StatusKind};
-use crate::core::catalog::RelationDetails;
+use crate::core::catalog::{RelationDetails, RowEstimate};
 use crate::core::cli::QueryError;
 use crate::core::query_output::{QueryOutput, ResultSet};
 use crate::core::runner::{Completion, Slot};
@@ -37,6 +37,7 @@ impl Application {
             Slot::Summary => self.apply_summary(&output, elapsed),
             Slot::Plan => self.apply_plan(&output, elapsed),
             Slot::References => self.apply_references(&output),
+            Slot::Estimates => self.apply_estimates(&output),
         }
     }
 
@@ -74,9 +75,36 @@ impl Application {
             .and_then(|set| set.rows.first().and_then(|row| set.cell(row, "row_count")))
             .and_then(|cell| cell.as_unsigned());
         self.results.count = match count {
-            Some(count) => Loadable::Ready(count),
+            Some(count) => {
+                self.settle_estimate(count);
+                Loadable::Ready(count)
+            }
             None => Loadable::Failed("no count".into()),
         };
+    }
+
+    /// The rows of the tables, for the schema panel.
+    fn apply_estimates(&mut self, output: &QueryOutput) {
+        for (position, estimate) in self.engine().read_estimates(output) {
+            if let Some(relation) = self.catalog.relations.get_mut(position) {
+                relation.estimated_rows = Some(estimate);
+            }
+        }
+    }
+
+    /// Puts the exact count of a whole table in place of an estimate that
+    /// stopped short of it.
+    fn settle_estimate(&mut self, count: u64) {
+        let position = self
+            .browse()
+            .filter(|browse| browse.conditions.is_empty())
+            .and_then(Browse::relation_name)
+            .and_then(|name| self.catalog.position(name));
+        if let Some(relation) = position.and_then(|index| self.catalog.relations.get_mut(index))
+            && matches!(relation.estimated_rows, Some(RowEstimate::MoreThan(_)))
+        {
+            relation.estimated_rows = Some(RowEstimate::About(count));
+        }
     }
 
     /// Rows of the statement on screen: the first ones replace the grid, the
@@ -176,6 +204,11 @@ impl Application {
     /// A failed query: its view shows the whole message, the status line its
     /// first line.
     fn apply_error(&mut self, slot: Slot, message: String) {
+        // The panel goes without counts: what is wrong with a table shows when
+        // it is opened.
+        if slot == Slot::Estimates {
+            return;
+        }
         let first_line = message.lines().next().unwrap_or_default().to_string();
         match slot {
             Slot::Details => self.details = Loadable::Failed(message),
@@ -189,6 +222,7 @@ impl Application {
             }
             Slot::Summary => self.summary = Loadable::Failed(message),
             Slot::Plan => self.plan = Loadable::Failed(message),
+            Slot::Estimates => {}
             Slot::References => {
                 if let Some(Popup::References(list)) = self.popup.as_mut() {
                     for entry in &mut list.entries {

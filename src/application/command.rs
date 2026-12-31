@@ -131,7 +131,7 @@ impl Application {
             },
             "copy" => match CopyFormat::named(argument) {
                 Some(copy_format) => self.copy_rows(copy_format),
-                None => self.refuse(":copy takes csv, json, sql or tsv"),
+                None => self.refuse(":copy takes csv, json, markdown, sql or tsv"),
             },
             _ => self.refuse(format!("no command is called {name}; :help lists them")),
         }

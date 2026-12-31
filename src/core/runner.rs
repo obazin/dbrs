@@ -1,7 +1,8 @@
 //! Runs queries in the background, one slot per thing the screen shows.
 //!
 //! Each slot (the selected relation's details, the rows on screen and their
-//! count, the summary, the plan, the counts of referencing rows) holds at most
+//! count, the summary, the plan, the counts of referencing rows and of the
+//! tables' rows) holds at most
 //! one running query. A new query in a slot cancels the one before it, and a
 //! result that arrives for a query no longer current is dropped, so the screen
 //! only ever shows the answer to the latest question. Dropping the runner, even
@@ -29,6 +30,8 @@ pub enum Slot {
     Plan,
     /// How many rows reference the selected one, for each foreign key.
     References,
+    /// How many rows the tables have, for the schema panel.
+    Estimates,
 }
 
 /// A finished query.

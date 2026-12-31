@@ -101,7 +101,10 @@ impl Grid {
         for column in &mut self.columns {
             if let Some(catalog_column) = details.column(&column.name) {
                 column.data_type = Some(catalog_column.data_type.clone());
-                column.numeric = catalog_column.numeric;
+                // Without a type, the values say it.
+                if !catalog_column.data_type.is_empty() {
+                    column.numeric = catalog_column.numeric;
+                }
                 column.primary_key = details.is_primary_key(&column.name);
                 column.foreign_key = details.is_foreign_key(&column.name);
                 // The type line carries `◆ ` or `→ ` before a key's type.
@@ -426,6 +429,7 @@ mod tests {
                     comment: None,
                 },
             ],
+            triggers: vec![],
             constraints: vec![crate::core::catalog::Constraint {
                 kind: "PRIMARY KEY".into(),
                 text: "PRIMARY KEY(id)".into(),

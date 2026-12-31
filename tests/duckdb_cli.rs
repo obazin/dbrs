@@ -6,17 +6,17 @@ mod support;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ddb_rs::core::catalog::{RelationKind, RelationName, Startup};
+use ddb_rs::core::catalog::{RelationKind, RelationName, RowEstimate, Startup};
 use ddb_rs::core::cli::{DatabaseCli, QueryError};
 use ddb_rs::core::engine::Engine;
 use ddb_rs::core::query_output::Cell;
 use ddb_rs::core::runner::{Runner, Slot};
 use ddb_rs::core::sql::browse::{Browse, Condition, Operator, Sort, SortDirection};
 use ddb_rs::duckdb::Duckdb;
-use support::{duckdb_executable, fixture};
+use support::fixture;
 
 fn cli(fixture: &support::Fixture) -> DatabaseCli {
-    DatabaseCli::new(&Duckdb, duckdb_executable(), fixture.path())
+    fixture.cli()
 }
 
 fn products() -> RelationName {
@@ -58,7 +58,7 @@ fn the_catalog_lists_the_tables_and_views_of_every_schema() {
     );
     let products = &startup.catalog.relations[1];
     assert_eq!(products.kind, RelationKind::Table);
-    assert_eq!(products.estimated_rows, Some(450));
+    assert_eq!(products.estimated_rows, Some(RowEstimate::About(450)));
     assert_eq!(products.column_count, 4);
     assert_eq!(products.comment.as_deref(), Some("what the shop sells"));
     assert_eq!(startup.catalog.relations[3].kind, RelationKind::View);

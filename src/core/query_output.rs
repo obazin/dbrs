@@ -31,10 +31,33 @@ pub enum Cell {
     Text(String),
     /// A LIST, STRUCT or MAP.
     Nested(Value),
+    /// Bytes, from an engine whose CLI tells them from text.
+    Blob(Blob),
+}
+
+/// Bytes, or the first of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blob {
+    /// How many bytes the value has.
+    pub length: usize,
+    /// Those that were read, two upper case digits for each.
+    pub hexadecimal: String,
+}
+
+impl Blob {
+    /// Whether every byte was read.
+    pub fn is_whole(&self) -> bool {
+        self.hexadecimal.len() == self.length * 2
+    }
+
+    /// `X'00FF'`, as SQL writes it.
+    pub fn literal(&self) -> String {
+        format!("X'{}'", self.hexadecimal)
+    }
 }
 
 impl Cell {
-    fn from_value(value: Value) -> Cell {
+    pub(crate) fn from_value(value: Value) -> Cell {
         match value {
             Value::Null => Cell::Null,
             Value::Bool(boolean) => Cell::Boolean(boolean),
@@ -120,13 +143,40 @@ pub const MAX_ROW_BYTES: usize = 16 << 20;
 pub struct Notation {
     /// The CLI's name, for the messages.
     pub program: &'static str,
+    /// Writes a row's text again where what sets a value apart shows only in
+    /// how it is escaped, before the row is read; `None` leaves it as it is.
+    pub rewrite_row: fn(&str) -> Option<String>,
+    /// The cell a string of a row stands for.
+    pub read_text: fn(String) -> Cell,
+    /// Whether the engine keeps texts that are not UTF-8. A character that
+    /// cannot be read is then `U+FFFD`, and fails the query otherwise.
+    pub any_bytes: bool,
 }
 
 impl Notation {
+    /// JSON and nothing else, from the CLI `program`.
+    pub const fn plain(program: &'static str) -> Notation {
+        Notation {
+            program,
+            rewrite_row: |_| None,
+            read_text: Cell::Text,
+            any_bytes: false,
+        }
+    }
+
     /// JSON and nothing else, from no CLI in particular.
-    pub const PLAIN: Notation = Notation {
-        program: "database",
-    };
+    pub const PLAIN: Notation = Notation::plain("database");
+}
+
+/// What the output of a run is read into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// A result set for each statement.
+    Rows,
+    /// One JSON document ([`OutputParser::document`]).
+    Document,
+    /// Lines of text ([`OutputParser::text`]).
+    Text,
 }
 
 /// Builds a [`QueryOutput`] from the CLI's output, one line at a time.
@@ -135,8 +185,7 @@ pub struct OutputParser {
     notation: Notation,
     output: QueryOutput,
     row_limit: usize,
-    /// The output is one JSON document ([`OutputParser::document`]).
-    as_document: bool,
+    shape: Shape,
     /// A result set is open: its closing `]` has not been read yet.
     inside_result: bool,
     /// The lines read so far of a row a JSON column spreads over several.
@@ -151,7 +200,7 @@ impl OutputParser {
             notation,
             output: QueryOutput::default(),
             row_limit,
-            as_document: false,
+            shape: Shape::Rows,
             inside_result: false,
             row: String::new(),
             scanner: JsonScanner::default(),
@@ -164,7 +213,16 @@ impl OutputParser {
     /// there. A document is held to [`MAX_ROW_BYTES`], as a row is.
     pub fn document(notation: Notation) -> OutputParser {
         let mut parser = OutputParser::new(notation, 1);
-        parser.as_document = true;
+        parser.shape = Shape::Document;
+        parser
+    }
+
+    /// A parser for output to be read whole, whatever it holds: it gives one
+    /// row, whose only column, `text`, holds every line that is not blank. The
+    /// text is held to [`MAX_ROW_BYTES`], as a row is.
+    pub fn text(notation: Notation) -> OutputParser {
+        let mut parser = OutputParser::new(notation, 1);
+        parser.shape = Shape::Text;
         parser
     }
 
@@ -173,8 +231,10 @@ impl OutputParser {
         if line.trim().is_empty() {
             return Ok(Flow::Continue);
         }
-        if self.as_document {
-            return self.read_document_line(line);
+        match self.shape {
+            Shape::Rows => {}
+            Shape::Document => return self.read_document_line(line),
+            Shape::Text => return self.read_text_line(line),
         }
         let mut rest = line;
         if !self.inside_result {
@@ -189,6 +249,15 @@ impl OutputParser {
             }
         }
         self.read_row_line(rest)
+    }
+
+    fn read_text_line(&mut self, line: &str) -> Result<Flow, String> {
+        if self.row.len() + 1 + line.len() > MAX_ROW_BYTES {
+            return Err("the output is too long to show".to_string());
+        }
+        self.row.push_str(line);
+        self.row.push('\n');
+        Ok(Flow::Continue)
     }
 
     fn read_document_line(&mut self, line: &str) -> Result<Flow, String> {
@@ -284,7 +353,8 @@ impl OutputParser {
     /// or a result: a CLI that ends early does not leave a partial result
     /// passing for a whole one.
     pub fn end(&self) -> Result<(), String> {
-        if !self.row.is_empty() || self.inside_result {
+        let inside_row = self.shape != Shape::Text && !self.row.is_empty();
+        if inside_row || self.inside_result {
             let program = self.notation.program;
             return Err(format!(
                 "the {program} CLI's output stopped inside a result"
@@ -301,7 +371,8 @@ impl OutputParser {
                 excerpt(row_text)
             )
         })?;
-        let (json, non_finite) = strict_json(row_text);
+        let rewritten = (self.notation.rewrite_row)(row_text);
+        let (json, non_finite) = strict_json(rewritten.as_deref().unwrap_or(row_text));
         let pairs: RowPairs = serde_json::from_str(&json).map_err(|error| {
             format!(
                 "cannot read a row from the {program} CLI ({error}): {}",
@@ -314,7 +385,10 @@ impl OutputParser {
         let mut cells: Vec<Cell> = pairs
             .0
             .into_iter()
-            .map(|(_, value)| Cell::from_value(value))
+            .map(|(_, value)| match value {
+                Value::String(text) => (self.notation.read_text)(text),
+                value => Cell::from_value(value),
+            })
             .collect();
         for (position, token) in non_finite {
             if let Some(cell) = cells.get_mut(position) {
@@ -333,7 +407,13 @@ impl OutputParser {
         )
     }
 
-    pub fn finish(self) -> QueryOutput {
+    pub fn finish(mut self) -> QueryOutput {
+        if self.shape == Shape::Text {
+            self.output.result_sets.push(ResultSet {
+                columns: vec!["text".to_string()],
+                rows: vec![vec![Cell::Text(self.row)]],
+            });
+        }
         self.output
     }
 }

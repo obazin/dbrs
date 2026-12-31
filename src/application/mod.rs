@@ -215,6 +215,12 @@ impl Application {
             runner: Runner::new(cli),
             settings,
         };
+        let engine = application.engine();
+        if let Some(statement) = engine.estimates_statement(&application.catalog) {
+            application
+                .runner
+                .submit(Slot::Estimates, statement, usize::MAX);
+        }
         application.open_selected(false);
         application
     }

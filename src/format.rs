@@ -24,6 +24,12 @@ pub fn cell_line(cell: &Cell) -> String {
             })
             .collect(),
         Cell::Nested(value) => value.to_string(),
+        Cell::Blob(blob) if blob.is_whole() => blob.literal(),
+        Cell::Blob(blob) => format!(
+            "X'{}…' ({})",
+            blob.hexadecimal,
+            file_size(blob.length as u64)
+        ),
     }
 }
 
@@ -36,6 +42,39 @@ pub fn cell_full(cell: &Cell) -> String {
         }
         other => cell_line(other),
     }
+}
+
+/// A cell to read in full: as [`cell_full`], and a text that holds a JSON
+/// object or list is indented as a nested value is.
+pub fn cell_indented(cell: &Cell) -> String {
+    let Cell::Text(text) = cell else {
+        return cell_full(cell);
+    };
+    indented_json(text).unwrap_or_else(|| text.clone())
+}
+
+/// `text` indented, when it is a JSON object or list that reads back as it is
+/// written: one that repeats a key would lose a value.
+fn indented_json(text: &str) -> Option<String> {
+    if !text.trim_start().starts_with(['{', '[']) {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let (mut in_string, mut escaped) = (false, false);
+    let compact: String = text
+        .chars()
+        .filter(|character| {
+            let ends = *character == '"' && !escaped;
+            escaped = *character == '\\' && !escaped;
+            in_string ^= ends;
+            in_string || !character.is_ascii_whitespace()
+        })
+        .collect();
+    let written = serde_json::to_string(&value).ok()?;
+    if written != compact {
+        return None;
+    }
+    serde_json::to_string_pretty(&value).ok()
 }
 
 /// `1234` → `1,234`.
@@ -152,6 +191,18 @@ pub fn truncate(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_of_json_is_indented_unless_it_would_change() {
+        let indented = |text: &str| cell_indented(&Cell::Text(text.into()));
+        assert_eq!(
+            indented("{\"a b\": [1.50, \"x \\\" y\"]}"),
+            "{\n  \"a b\": [\n    1.50,\n    \"x \\\" y\"\n  ]\n}"
+        );
+        for text in ["{\"a\":1,\"a\":2}", "{not json", "12", "plain"] {
+            assert_eq!(indented(text), text);
+        }
+    }
 
     #[test]
     fn a_cell_on_one_line_marks_its_newlines() {

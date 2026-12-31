@@ -26,7 +26,7 @@ impl Field {
         Field {
             name: column.name.clone(),
             data_type: column.data_type.clone(),
-            value: format::cell_full(cell),
+            value: format::cell_indented(cell),
             null: *cell == Cell::Null,
         }
     }
