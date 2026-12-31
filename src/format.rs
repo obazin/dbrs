@@ -166,6 +166,9 @@ pub fn width(text: &str) -> usize {
     UnicodeWidthStr::width(text)
 }
 
+/// The variation selector that shows the character before it as an emoji.
+const EMOJI_SELECTOR: char = '\u{FE0F}';
+
 /// `text` cut to `limit` columns, with `…` where it was cut.
 pub fn truncate(text: &str, limit: usize) -> String {
     if width(text) <= limit {
@@ -177,7 +180,12 @@ pub fn truncate(text: &str, limit: usize) -> String {
     let mut cut = String::new();
     let mut used = 0;
     for character in text.chars() {
-        let character_width = character.width().unwrap_or(0);
+        let character_width = match character {
+            // Makes an emoji, two columns wide, of a character of one.
+            EMOJI_SELECTOR => 1,
+            // One that is not drawn measures as a column inside a text.
+            _ => character.width().unwrap_or(1),
+        };
         if used + character_width > limit - 1 {
             break;
         }
@@ -252,5 +260,27 @@ mod tests {
         assert_eq!(truncate("abcdef", 4), "abc…");
         assert_eq!(truncate("日本語", 4), "日…");
         assert_eq!(truncate("abc", 0), "");
+    }
+
+    /// A character can be wider with what follows it than alone.
+    #[test]
+    fn a_cut_text_is_never_wider_than_asked() {
+        for part in [
+            "❤️",
+            "1️⃣",
+            "👩‍👩‍👧",
+            "é",
+            "e\u{301}",
+            "日本",
+            "\n",
+            "\u{1b}[",
+            "a\u{200b}",
+        ] {
+            let text = part.repeat(30);
+            for limit in 0..40 {
+                let cut = truncate(&text, limit);
+                assert!(width(&cut) <= limit, "{part:?} to {limit}: {}", width(&cut));
+            }
+        }
     }
 }

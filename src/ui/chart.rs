@@ -87,7 +87,7 @@ fn render_bars(frame: &mut Frame, area: Rect, points: &[(String, f64)]) -> usize
         .zip(&numbers)
         .map(|((label, value), number)| {
             let label = format::truncate(label, label_width);
-            let gap = label_width - format::width(&label);
+            let gap = label_width.saturating_sub(format::width(&label));
             let length = cells(value.abs()).max(usize::from(*value != 0.0));
             let (start, colour) = if *value < 0.0 {
                 (zero.saturating_sub(length), theme::ERROR)

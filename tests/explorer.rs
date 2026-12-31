@@ -563,6 +563,18 @@ fn the_chart_tab_draws_the_rows_and_its_form_changes_the_columns() {
 }
 
 #[test]
+fn a_chart_draws_labels_of_emoji_cut_to_their_room() {
+    let fixture = fixture();
+    let mut application = open_relation(&fixture, "products");
+    run_sql(
+        &mut application,
+        "SELECT repeat('❤️', 20) AS kind, 10 AS sold UNION ALL SELECT repeat('1️⃣', 20), 40",
+    );
+    application.set_tab(Tab::Chart);
+    assert_shows(&mut application, &["…", "█", "40"]);
+}
+
+#[test]
 fn explain_shows_the_plan_and_analyze_measures_it() {
     let fixture = fixture();
     let mut application = open_relation(&fixture, "products");
