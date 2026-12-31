@@ -258,6 +258,7 @@ fn parts(output: &QueryOutput, names: &[&str]) -> Result<QueryOutput, String> {
     Ok(QueryOutput {
         result_sets: results,
         truncated: false,
+        oversized: false,
     })
 }
 

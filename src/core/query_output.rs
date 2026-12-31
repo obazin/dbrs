@@ -14,9 +14,8 @@
 //! drops the last before serde_json reads the row.
 
 use std::borrow::Cow;
-use std::fmt;
 
-use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use serde::de::{Deserialize, IgnoredAny};
 use serde_json::Value;
 
 /// One value of a result.
@@ -29,8 +28,11 @@ pub enum Cell {
     /// A JSON string: VARCHAR, but also the types the CLI quotes (HUGEINT,
     /// DECIMAL, dates, timestamps, BLOB).
     Text(String),
-    /// A LIST, STRUCT or MAP.
-    Nested(Value),
+    /// A LIST, STRUCT, MAP or JSON object or list, as the JSON text the CLI
+    /// printed: read into values it would lose a repeated key, and take many
+    /// times its size. What is not JSON in it is made so, `[nan,]` reading
+    /// `["nan"]`.
+    Nested(String),
     /// Bytes, from an engine whose CLI tells them from text.
     Blob(Blob),
 }
@@ -63,7 +65,28 @@ impl Cell {
             Value::Bool(boolean) => Cell::Boolean(boolean),
             Value::Number(number) => Cell::Number(number.to_string()),
             Value::String(text) => Cell::Text(text),
-            nested @ (Value::Array(_) | Value::Object(_)) => Cell::Nested(nested),
+            nested @ (Value::Array(_) | Value::Object(_)) => Cell::Nested(nested.to_string()),
+        }
+    }
+
+    /// The cell a JSON text stands for, a string read by `read_text`.
+    fn from_json(text: &str, read_text: fn(String) -> Cell) -> Result<Cell, String> {
+        Ok(match text.as_bytes().first() {
+            Some(b'"') => read_text(serde_json::from_str(text).map_err(|error| error.to_string())?),
+            Some(b'{' | b'[') => Cell::Nested(text.to_string()),
+            Some(b't') => Cell::Boolean(true),
+            Some(b'f') => Cell::Boolean(false),
+            Some(b'n') | None => Cell::Null,
+            Some(_) => Cell::Number(text.to_string()),
+        })
+    }
+
+    /// How many bytes its text takes, about.
+    pub fn text_length(&self) -> usize {
+        match self {
+            Cell::Null | Cell::Boolean(_) => 0,
+            Cell::Number(text) | Cell::Text(text) | Cell::Nested(text) => text.len(),
+            Cell::Blob(blob) => blob.hexadecimal.len(),
         }
     }
 
@@ -112,9 +135,12 @@ impl ResultSet {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct QueryOutput {
     pub result_sets: Vec<ResultSet>,
-    /// The run hit the row limit and was stopped there: the last result set
-    /// holds only its first rows, and the statements after it never ran.
+    /// The run was stopped at the row limit, or at [`MAX_OUTPUT_BYTES`]: the
+    /// last result set holds only its first rows, and the statements after it
+    /// never ran.
     pub truncated: bool,
+    /// It was at [`MAX_OUTPUT_BYTES`], whatever the row limit.
+    pub oversized: bool,
 }
 
 impl QueryOutput {
@@ -127,8 +153,8 @@ impl QueryOutput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow {
     Continue,
-    /// The current result set holds `row_limit` rows and another one came:
-    /// stop reading.
+    /// The current result set holds `row_limit` rows, or the output all it
+    /// may, and another row came: stop reading.
     LimitReached,
     /// The document is whole: what follows it is not read.
     Complete,
@@ -137,6 +163,14 @@ pub enum Flow {
 /// The longest row dbrs reads, as the CLI prints it, over one line or
 /// several: past it the query fails rather than hold the row in memory.
 pub const MAX_ROW_BYTES: usize = 16 << 20;
+
+/// The most a run's results take in memory, in bytes, whatever the row limit:
+/// past it the rows read so far are kept, and no more are read. A first row is
+/// always kept.
+pub const MAX_OUTPUT_BYTES: usize = 256 << 20;
+
+/// What a cell takes past its text, about, and a row past its cells.
+const CELL_BYTES: usize = 64;
 
 /// How a CLI writes its output, past what JSON says.
 #[derive(Debug, Clone, Copy)]
@@ -185,6 +219,9 @@ pub struct OutputParser {
     notation: Notation,
     output: QueryOutput,
     row_limit: usize,
+    /// How much the results may take, and what they do.
+    byte_limit: usize,
+    bytes: usize,
     shape: Shape,
     /// A result set is open: its closing `]` has not been read yet.
     inside_result: bool,
@@ -200,6 +237,8 @@ impl OutputParser {
             notation,
             output: QueryOutput::default(),
             row_limit,
+            byte_limit: MAX_OUTPUT_BYTES,
+            bytes: 0,
             shape: Shape::Rows,
             inside_result: false,
             row: String::new(),
@@ -373,23 +412,32 @@ impl OutputParser {
         })?;
         let rewritten = (self.notation.rewrite_row)(row_text);
         let (json, non_finite) = strict_json(rewritten.as_deref().unwrap_or(row_text));
-        let pairs: RowPairs = serde_json::from_str(&json).map_err(|error| {
+        let unreadable = |error: String| {
             format!(
                 "cannot read a row from the {program} CLI ({error}): {}",
                 excerpt(row_text)
             )
-        })?;
+        };
+        let pairs = row_pairs(&json).map_err(unreadable)?;
+        let bytes = row_text.len() + (1 + pairs.len()) * CELL_BYTES;
+        if self.bytes > 0 && self.bytes + bytes > self.byte_limit {
+            // Asked for whole, a part of it would pass for all of it.
+            if self.row_limit == usize::MAX {
+                return Err(output_too_large());
+            }
+            self.output.truncated = true;
+            self.output.oversized = true;
+            return Ok(Flow::LimitReached);
+        }
+        self.bytes += bytes;
         if result_set.columns.is_empty() {
-            result_set.columns = pairs.0.iter().map(|(name, _)| name.clone()).collect();
+            result_set.columns = pairs.iter().map(|(name, _)| name.clone()).collect();
         }
         let mut cells: Vec<Cell> = pairs
-            .0
             .into_iter()
-            .map(|(_, value)| match value {
-                Value::String(text) => (self.notation.read_text)(text),
-                value => Cell::from_value(value),
-            })
-            .collect();
+            .map(|(_, value)| Cell::from_json(value, self.notation.read_text))
+            .collect::<Result<_, _>>()
+            .map_err(unreadable)?;
         for (position, token) in non_finite {
             if let Some(cell) = cells.get_mut(position) {
                 *cell = Cell::Number(token.to_string());
@@ -576,34 +624,51 @@ impl JsonScanner {
     }
 }
 
-/// A row object read as its pairs, in order and with repeated keys kept.
-struct RowPairs(Vec<(String, Value)>);
-
-impl<'de> Deserialize<'de> for RowPairs {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<RowPairs, D::Error> {
-        struct PairsVisitor;
-
-        impl<'de> Visitor<'de> for PairsVisitor {
-            type Value = RowPairs;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a row object")
-            }
-
-            fn visit_map<Access: MapAccess<'de>>(
-                self,
-                mut map: Access,
-            ) -> Result<RowPairs, Access::Error> {
-                let mut pairs = Vec::new();
-                while let Some(pair) = map.next_entry::<String, Value>()? {
-                    pairs.push(pair);
-                }
-                Ok(RowPairs(pairs))
-            }
-        }
-
-        deserializer.deserialize_map(PairsVisitor)
+/// The pairs of a row object, in order and with repeated keys kept, each value
+/// left as its JSON text. serde_json says where a value ends and whether it is
+/// JSON, at any depth, but does not build it: read into its own types, some
+/// keys (`$serde_json::private::Number`) would stand for something else.
+fn row_pairs(json: &str) -> Result<Vec<(String, &str)>, String> {
+    let mut pairs = Vec::new();
+    let mut rest = after_token(json, '{')?;
+    if let Ok(end) = after_token(rest, '}') {
+        return nothing_after(end).map(|()| pairs);
     }
+    loop {
+        let (name, after_name) = first_json::<String>(rest)?;
+        let value = after_token(after_name, ':')?.trim_start_matches(JSON_WHITESPACE);
+        let (_, after_value) = first_json::<IgnoredAny>(value)?;
+        pairs.push((name, &value[..value.len() - after_value.len()]));
+        match after_token(after_value, ',') {
+            Ok(next) => rest = next,
+            Err(_) => return nothing_after(after_token(after_value, '}')?).map(|()| pairs),
+        }
+    }
+}
+
+/// The JSON value `text` starts with, and what follows it.
+fn first_json<'text, T: Deserialize<'text>>(text: &'text str) -> Result<(T, &'text str), String> {
+    let mut values = serde_json::Deserializer::from_str(text).into_iter::<T>();
+    let value = values
+        .next()
+        .ok_or("a value is missing")?
+        .map_err(|error| error.to_string())?;
+    let end = values.byte_offset();
+    Ok((value, &text[end..]))
+}
+
+/// What follows `token`, which `text` has to start with past any whitespace.
+fn after_token(text: &str, token: char) -> Result<&str, String> {
+    text.trim_start_matches(JSON_WHITESPACE)
+        .strip_prefix(token)
+        .ok_or_else(|| format!("`{token}` is missing"))
+}
+
+fn nothing_after(text: &str) -> Result<(), String> {
+    let rest = text.trim_start_matches(JSON_WHITESPACE);
+    rest.is_empty()
+        .then_some(())
+        .ok_or_else(|| "something follows the row".to_string())
 }
 
 /// The message of a query whose row is longer than [`MAX_ROW_BYTES`].
@@ -611,6 +676,14 @@ pub fn row_too_long() -> String {
     format!(
         "a row of the result is longer than the {} MiB dbrs reads: select fewer or shorter columns",
         MAX_ROW_BYTES >> 20
+    )
+}
+
+/// The message of a query whose whole result is past [`MAX_OUTPUT_BYTES`].
+fn output_too_large() -> String {
+    format!(
+        "the result is larger than the {} MiB dbrs reads",
+        MAX_OUTPUT_BYTES >> 20
     )
 }
 
@@ -675,9 +748,7 @@ mod tests {
         assert_eq!(first[1], Cell::Text("a\"b\nc".into()));
         assert_eq!(first[2], Cell::Boolean(true));
         assert_eq!(first[3], Cell::Null);
-        assert!(
-            matches!(&first[5], Cell::Nested(value) if value.as_object().is_some_and(|object| object.keys().eq(["z", "a"])))
-        );
+        assert!(matches!(&first[5], Cell::Nested(json) if json == "{\"z\":1,\"a\":2}"));
         assert!(!output.truncated);
     }
 
@@ -712,6 +783,70 @@ mod tests {
     }
 
     #[test]
+    fn results_stop_at_what_they_may_take_in_memory() {
+        let row = format!("{{\"a\":\"{}\"}},", "x".repeat(1000));
+        let feed = |row_limit, byte_limit, rows: usize| {
+            let mut parser = OutputParser::new(Notation::PLAIN, row_limit);
+            parser.byte_limit = byte_limit;
+            parser.feed_line("[{\"a\":0},")?;
+            let flow = (0..rows)
+                .map(|_| parser.feed_line(&row))
+                .find(|flow| *flow != Ok(Flow::Continue))
+                .unwrap_or(Ok(Flow::Continue));
+            flow.map(|flow| (flow, parser.finish()))
+        };
+        let (flow, output) = feed(100, 5000, 50).unwrap();
+        assert_eq!(flow, Flow::LimitReached);
+        assert!(output.truncated && output.oversized);
+        assert_eq!(output.result_sets[0].rows.len(), 5);
+        // The row limit first.
+        let (flow, output) = feed(3, 5000, 50).unwrap();
+        assert_eq!(flow, Flow::LimitReached);
+        assert!(output.truncated && !output.oversized);
+        // Whole or not at all: a catalog cut short would pass for all of it.
+        assert!(feed(usize::MAX, 5000, 50).unwrap_err().contains("MiB"));
+        assert_eq!(feed(usize::MAX, 5000, 4).unwrap().0, Flow::Continue);
+    }
+
+    #[test]
+    fn a_first_row_is_kept_whatever_it_takes() {
+        let mut parser = OutputParser::new(Notation::PLAIN, 10);
+        parser.byte_limit = 10;
+        assert_eq!(
+            parser.feed_line("[{\"a\":\"longer than that\"},"),
+            Ok(Flow::Continue)
+        );
+        assert_eq!(parser.feed_line("{\"a\":1},"), Ok(Flow::LimitReached));
+        assert_eq!(parser.finish().result_sets[0].rows.len(), 1);
+    }
+
+    /// A row takes more than its text, however short.
+    #[test]
+    fn many_short_rows_count_for_what_they_take() {
+        let mut parser = OutputParser::new(Notation::PLAIN, 1000);
+        parser.byte_limit = 10_000;
+        parser.feed_line("[{\"a\":1},").unwrap();
+        let more = (0..100).find(|_| parser.feed_line("{\"a\":1},") == Ok(Flow::LimitReached));
+        assert!(more.is_some(), "100 rows in 10,000 bytes");
+    }
+
+    /// Many small cells take more than their text.
+    #[test]
+    fn a_row_of_many_cells_counts_for_what_they_take() {
+        let mut parser = OutputParser::new(Notation::PLAIN, 10);
+        parser.byte_limit = 10_000;
+        let pairs = vec!["\"\":0"; 100].join(",");
+        assert_eq!(
+            parser.feed_line(&format!("[{{{pairs}}},")),
+            Ok(Flow::Continue)
+        );
+        assert_eq!(
+            parser.feed_line(&format!("{{{pairs}}},")),
+            Ok(Flow::LimitReached)
+        );
+    }
+
+    #[test]
     fn exactly_the_limit_is_not_truncated() {
         let mut parser = OutputParser::new(Notation::PLAIN, 2);
         parser.feed_line("[{\"a\":1},").unwrap();
@@ -730,10 +865,7 @@ mod tests {
         assert_eq!(row[1], Cell::Number("-Infinity".into()));
         assert_eq!(row[2], Cell::Number("Infinity".into()));
         assert_eq!(row[3], Cell::Text("say \"NaN\", Infinity".into()));
-        assert_eq!(
-            row[4],
-            Cell::Nested(serde_json::json!(["NaN", 1.5, "-Infinity"]))
-        );
+        assert_eq!(row[4], Cell::Nested("[\"NaN\",1.5,\"-Infinity\"]".into()));
         // A string ending in an escaped backslash closes at its quote.
         let output = parse_output("[{\"t\":\"a\\\\\",\"d\":NaN}]\n").unwrap();
         assert_eq!(
@@ -751,9 +883,7 @@ mod tests {
         let row = &output.result_sets[0].rows[0];
         assert_eq!(
             row[0],
-            Cell::Nested(serde_json::json!([
-                "inf", "nan", "-inf", "-NaN", "INFINITY", "nAn"
-            ]))
+            Cell::Nested("[\"inf\", \"nan\", \"-inf\", \"-NaN\", \"INFINITY\", \"nAn\"]".into())
         );
         assert_eq!(row[1], Cell::Number("-nan".into()));
         assert_eq!(row[2], Cell::Boolean(true));
@@ -768,9 +898,9 @@ mod tests {
         let output =
             parse_output("[{\"j\":[[1,],{\"b\":[2, ],},],\"s\":\"x,]\",\"k\":[inf,]}]\n").unwrap();
         let row = &output.result_sets[0].rows[0];
-        assert_eq!(row[0], Cell::Nested(serde_json::json!([[1], {"b": [2]}])));
+        assert_eq!(row[0], Cell::Nested("[[1],{\"b\":[2 ]}]".into()));
         assert_eq!(row[1], Cell::Text("x,]".into()));
-        assert_eq!(row[2], Cell::Nested(serde_json::json!(["inf"])));
+        assert_eq!(row[2], Cell::Nested("[\"inf\"]".into()));
     }
 
     #[test]
@@ -814,19 +944,16 @@ mod tests {
             result_set.rows,
             [
                 vec![
-                    Cell::Nested(serde_json::json!({"a": [1, 2]})),
+                    Cell::Nested("{\n  \"a\": [1,\n    2]}".into()),
                     Cell::Number("7".into())
                 ],
-                vec![
-                    Cell::Nested(serde_json::json!({})),
-                    Cell::Number("8".into())
-                ],
+                vec![Cell::Nested("{}".into()), Cell::Number("8".into())],
             ]
         );
         let output = parse_output("[{\"j\":[1,\r\n]}]\n").unwrap();
         assert_eq!(
             output.result_sets[0].rows[0],
-            [Cell::Nested(serde_json::json!([1]))]
+            [Cell::Nested("[1\n]".into())]
         );
     }
 

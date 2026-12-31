@@ -220,6 +220,7 @@ mod tests {
                 rows: vec![vec![Cell::Text(text.into())]],
             }],
             truncated: false,
+            oversized: false,
         })
     }
 

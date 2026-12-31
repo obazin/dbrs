@@ -201,10 +201,7 @@ fn foreign_keys_from(result_set: &ResultSet) -> Vec<ForeignKey> {
 /// The names a list of the catalog holds.
 fn names(cell: Option<&Cell>) -> Vec<String> {
     match cell {
-        Some(Cell::Nested(serde_json::Value::Array(names))) => names
-            .iter()
-            .filter_map(|name| name.as_str().map(str::to_string))
-            .collect(),
+        Some(Cell::Nested(names)) => serde_json::from_str(names).unwrap_or_default(),
         _ => Vec::new(),
     }
 }

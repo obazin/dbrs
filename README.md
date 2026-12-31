@@ -13,7 +13,7 @@ The file's first bytes say which database it is, whatever its name. Both have th
 
 dbrs links no database library and calls no foreign code. Every query is one run of the database's own CLI, `duckdb` or `sqlite3`, in its own process: moving to another table, or pressing `esc`, kills the query that is no longer wanted. The interface never waits on the database.
 
-A result is read a row at a time and only up to the row limit, and no row is read past 16 MiB as the CLI prints it, so what a result holds is bounded by the row limit times 16 MiB whatever the file holds. A longer row fails its query with a message saying so. Of the database's error message, the first 64 KiB show.
+A result is read a row at a time and only up to the row limit, and no row is read past 16 MiB as the CLI prints it, and a query's results stop at 256 MiB of memory, about: the rows read so far show, and the screen says that more were left. A longer row fails its query with a message saying so. Of the database's error message, the first 64 KiB show.
 
 ### DuckDB
 

@@ -15,6 +15,7 @@ use super::{
 use crate::application::{Application, Focus, Loadable, Tab};
 use crate::core::catalog::RelationKind;
 use crate::core::catalog::RowEstimate;
+use crate::core::query_output::MAX_OUTPUT_BYTES;
 use crate::core::runner::Slot;
 use crate::core::sql::browse::{Browse, SortDirection};
 use crate::format;
@@ -144,7 +145,14 @@ fn render_rows(
         return None;
     };
     if grid.columns.is_empty() {
-        let message = "The statement ran and returned no rows.";
+        let message = if results.oversized {
+            format!(
+                "The results take more than the {} MiB dbrs reads: none of these rows had room.",
+                MAX_OUTPUT_BYTES >> 20
+            )
+        } else {
+            "The statement ran and returned no rows.".to_string()
+        };
         render_centered(frame, area, vec![Line::styled(message, theme::muted())]);
         return None;
     }
@@ -214,7 +222,9 @@ fn result_caption(application: &Application) -> String {
         return String::new();
     };
     let mut text = format!(" {}", format::duration(elapsed));
-    if results.truncated {
+    if results.oversized {
+        text.push_str(" · stopped at the memory limit");
+    } else if results.truncated {
         let limit = format::grouped_count(application.settings().row_limit as u64);
         text.push_str(&format!(" · stopped at {limit} rows"));
     }

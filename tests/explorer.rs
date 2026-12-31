@@ -920,3 +920,16 @@ fn a_query_replaced_while_it_runs_is_cancelled_in_the_history() {
         );
     }
 }
+
+/// The last statement's rows had no room left: they are not none.
+#[test]
+fn a_result_without_room_for_a_row_does_not_pass_for_an_empty_one() {
+    let fixture = fixture();
+    let mut application = open_relation(&fixture, "products");
+    run_sql(&mut application, "SELECT 1 AS a WHERE false");
+    assert_shows(&mut application, &["returned no rows"]);
+    application.results.truncated = true;
+    application.results.oversized = true;
+    assert_shows(&mut application, &["take more than", "256 MiB"]);
+    assert!(!screen(&mut application).contains("returned no rows"));
+}

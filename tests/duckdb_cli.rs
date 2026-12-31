@@ -374,7 +374,7 @@ fn a_double_that_is_not_finite_does_not_fail_its_result() {
     assert_eq!(
         output.result_sets[0].rows[0],
         [
-            Cell::Nested(serde_json::json!(["NaN", 1.5])),
+            Cell::Nested("[\"NaN\",1.5]".into()),
             Cell::Number("Infinity".into()),
             Cell::Number("-Infinity".into()),
         ]
@@ -393,7 +393,7 @@ fn a_json_column_holding_a_value_that_is_not_finite_does_not_fail_its_result() {
     assert_eq!(
         output.result_sets[0].rows[0],
         [
-            Cell::Nested(serde_json::json!(["inf", "-NaN", 1])),
+            Cell::Nested("[\"inf\", \"-NaN\", 1]".into()),
             Cell::Number("-nan".into()),
         ]
     );
@@ -411,9 +411,9 @@ fn a_json_column_with_a_trailing_comma_does_not_fail_its_result() {
     assert_eq!(
         output.result_sets[0].rows[0],
         [
-            Cell::Nested(serde_json::json!([1])),
-            Cell::Nested(serde_json::json!({"a": 1})),
-            Cell::Nested(serde_json::json!(["x,]"])),
+            Cell::Nested("[1 ]".into()),
+            Cell::Nested("{\"a\":1}".into()),
+            Cell::Nested("[\"x,]\"]".into()),
         ]
     );
 }
@@ -460,13 +460,10 @@ fn a_json_column_holding_newlines_does_not_fail_its_result() {
         output.result_sets[0].rows,
         [
             vec![
-                Cell::Nested(serde_json::json!({"a": [1, 2]})),
+                Cell::Nested("{\n  \"a\": [1,\n    2]}".into()),
                 Cell::Number("7".into())
             ],
-            vec![
-                Cell::Nested(serde_json::json!({})),
-                Cell::Number("8".into())
-            ],
+            vec![Cell::Nested("{}".into()), Cell::Number("8".into())],
         ]
     );
 }
@@ -645,6 +642,33 @@ fn a_copy_cannot_overwrite_the_opened_file_nor_write_beside_it() {
             matches!(result, Err(QueryError::Database(_))),
             "{sql}: {result:?}"
         );
+    }
+}
+
+/// A JSON column keeps what it was given: a key twice, a key serde_json has a
+/// use for, any depth.
+#[test]
+fn a_json_value_shows_and_copies_as_it_is_stored() {
+    let fixture = fixture();
+    let deep = format!("{}1{}", "[".repeat(300), "]".repeat(300));
+    for stored in [
+        r#"{"paid":false,"paid":true}"#,
+        r#"{"$serde_json::private::Number":"42"}"#,
+        r#"{"$serde_json::private::Number":"x"}"#,
+        r#"{"$serde_json::private::RawValue":"x"}"#,
+        r#"[1.50,1e5,12345678901234567890123]"#,
+        &deep,
+    ] {
+        let output = cli(&fixture)
+            .run(&format!("SELECT '{stored}'::JSON AS a"), 10)
+            .unwrap();
+        let cell = &output.last().unwrap().rows[0][0];
+        assert_eq!(dbrs::format::cell_line(cell), stored);
+        let copied: String = dbrs::format::cell_full(cell)
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        assert_eq!(copied, stored);
     }
 }
 

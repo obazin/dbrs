@@ -1,12 +1,12 @@
 //! Rows as text to paste elsewhere: CSV, TSV, JSON, a Markdown table, or
 //! SQL `INSERT`s.
 
-use serde_json::{Map, Value};
+use serde_json::{Number, Value};
 
 use crate::core::engine::Engine;
 use crate::core::query_output::Cell;
 use crate::core::sql::quote_identifier;
-use crate::format;
+use crate::{format, json_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyFormat {
@@ -85,6 +85,7 @@ fn csv(columns: &[&str], rows: &[&[Cell]]) -> String {
                     // An empty text is quoted, so that it is not a NULL.
                     Cell::Text(text) if text.is_empty() => "\"\"".to_string(),
                     Cell::Text(text) => csv_value(text),
+                    Cell::Nested(json) => csv_value(&json_text::compact(json)),
                     cell => csv_value(&format::cell_line(cell)),
                 })
                 .collect(),
@@ -103,17 +104,19 @@ fn csv_value(text: &str) -> String {
 
 fn json(columns: &[&str], rows: &[&[Cell]]) -> String {
     let names = distinct_names(columns);
-    let rows: Vec<Value> = rows
+    let names: Vec<String> = names.into_iter().map(json_string).collect();
+    let rows: Vec<String> = rows
         .iter()
         .map(|row| {
-            let pairs = names
-                .iter()
-                .zip(*row)
-                .map(|(name, cell)| (name.clone(), json_value(cell)));
-            Value::Object(pairs.collect::<Map<_, _>>())
+            let pairs = names.iter().zip(*row);
+            let pairs: Vec<String> = pairs
+                .map(|(name, cell)| format!("{name}:{}", json_value(cell)))
+                .collect();
+            format!("{{{}}}", pairs.join(","))
         })
         .collect();
-    format!("{:#}\n", Value::Array(rows))
+    let array = format!("[{}]", rows.join(","));
+    format!("{}\n", json_text::indented(&array))
 }
 
 /// The names, a repeated one numbered: an object holds a name once.
@@ -127,18 +130,21 @@ fn distinct_names(columns: &[&str]) -> Vec<String> {
     names
 }
 
-fn json_value(cell: &Cell) -> Value {
+/// A cell as JSON text, a nested value as it was read.
+fn json_value(cell: &Cell) -> String {
     match cell {
-        Cell::Null => Value::Null,
-        Cell::Boolean(boolean) => Value::Bool(*boolean),
+        Cell::Null => "null".to_string(),
+        Cell::Boolean(boolean) => boolean.to_string(),
         // JSON has no NaN: such a number stays text.
-        Cell::Number(number) => {
-            serde_json::from_str(number).unwrap_or_else(|_| Value::String(number.clone()))
-        }
-        Cell::Text(text) => Value::String(text.clone()),
-        Cell::Nested(value) => value.clone(),
-        cell @ Cell::Blob(_) => Value::String(format::cell_line(cell)),
+        Cell::Number(number) if serde_json::from_str::<Number>(number).is_ok() => number.clone(),
+        Cell::Number(text) | Cell::Text(text) => json_string(text.clone()),
+        Cell::Nested(json) => json.clone(),
+        cell @ Cell::Blob(_) => json_string(format::cell_line(cell)),
     }
+}
+
+fn json_string(text: String) -> String {
+    Value::String(text).to_string()
 }
 
 /// A table, its columns of numbers aligned to the right. A NULL is an empty
@@ -216,6 +222,15 @@ mod tests {
         assert_eq!(
             write(CopyFormat::Csv),
             "id,note,ok\n1,\"a, \"\"b\"\"\nc\",\nNaN,\"\",true\n"
+        );
+    }
+
+    #[test]
+    fn csv_keeps_a_nested_value_as_it_is_stored() {
+        let row = [Cell::Nested("[\"x\u{7f}y\u{85}\", 1]".into())];
+        assert_eq!(
+            CopyFormat::Csv.write(&Duckdb, "t", &["list"], &[&row]),
+            "list\n\"[\"\"x\u{7f}y\u{85}\"\",1]\"\n"
         );
     }
 

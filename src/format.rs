@@ -6,6 +6,7 @@ use std::time::Duration;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::core::query_output::Cell;
+use crate::json_text;
 
 /// A cell on one line: newlines and tabs become visible marks.
 pub fn cell_line(cell: &Cell) -> String {
@@ -13,17 +14,8 @@ pub fn cell_line(cell: &Cell) -> String {
         Cell::Null => "NULL".to_string(),
         Cell::Boolean(boolean) => boolean.to_string(),
         Cell::Number(number) => number.clone(),
-        Cell::Text(text) => text
-            .chars()
-            .map(|character| match character {
-                '\n' => '↵',
-                '\t' => '→',
-                '\r' => '␍',
-                other if other.is_control() => '·',
-                other => other,
-            })
-            .collect(),
-        Cell::Nested(value) => value.to_string(),
+        Cell::Text(text) => marked(text),
+        Cell::Nested(json) => marked(&json_text::compact(json)),
         Cell::Blob(blob) if blob.is_whole() => blob.literal(),
         Cell::Blob(blob) => format!(
             "X'{}…' ({})",
@@ -33,13 +25,44 @@ pub fn cell_line(cell: &Cell) -> String {
     }
 }
 
+/// `text` on one line, a mark in place of each character that is not drawn.
+fn marked(text: &str) -> String {
+    text.chars()
+        .map(|character| match character {
+            '\n' => '↵',
+            '\t' => '→',
+            '\r' => '␍',
+            other if other.is_control() => '·',
+            other => other,
+        })
+        .collect()
+}
+
+/// `text` to print outside the interface, such as an error that quotes a file:
+/// its lines stay, and a mark takes the place of a character that would steer
+/// the terminal or turn the reading order around.
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .map(|character| match character {
+            '\n' => '\n',
+            '\u{061C}' | '\u{200E}' | '\u{200F}' => '·',
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => '·',
+            other if other.is_control() => '·',
+            other => other,
+        })
+        .collect()
+}
+
+/// The longest JSON that is indented, in bytes: a longer one reads as it is
+/// stored.
+const LONGEST_INDENTED: usize = 1 << 20;
+
 /// A cell in full: text keeps its lines, nested values are indented JSON.
 pub fn cell_full(cell: &Cell) -> String {
     match cell {
         Cell::Text(text) => text.clone(),
-        Cell::Nested(value) => {
-            serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
-        }
+        Cell::Nested(json) if json.len() <= LONGEST_INDENTED => json_text::indented(json),
+        Cell::Nested(json) => json.clone(),
         other => cell_line(other),
     }
 }
@@ -56,22 +79,12 @@ pub fn cell_indented(cell: &Cell) -> String {
 /// `text` indented, when it is a JSON object or list that reads back as it is
 /// written: one that repeats a key would lose a value.
 fn indented_json(text: &str) -> Option<String> {
-    if !text.trim_start().starts_with(['{', '[']) {
+    if text.len() > LONGEST_INDENTED || !text.trim_start().starts_with(['{', '[']) {
         return None;
     }
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    let (mut in_string, mut escaped) = (false, false);
-    let compact: String = text
-        .chars()
-        .filter(|character| {
-            let ends = *character == '"' && !escaped;
-            escaped = *character == '\\' && !escaped;
-            in_string ^= ends;
-            in_string || !character.is_ascii_whitespace()
-        })
-        .collect();
     let written = serde_json::to_string(&value).ok()?;
-    if written != compact {
+    if written != json_text::compact(text) {
         return None;
     }
     serde_json::to_string_pretty(&value).ok()
@@ -161,21 +174,6 @@ pub fn compact_number(number: f64) -> String {
     }
 }
 
-/// `text` to print outside the interface, such as an error that quotes a file:
-/// its lines stay, and a mark takes the place of a character that would steer
-/// the terminal or turn the reading order around.
-pub fn printable(text: &str) -> String {
-    text.chars()
-        .map(|character| match character {
-            '\n' => '\n',
-            '\u{061C}' | '\u{200E}' | '\u{200F}' => '·',
-            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => '·',
-            other if other.is_control() => '·',
-            other => other,
-        })
-        .collect()
-}
-
 /// The width `text` takes in a terminal.
 pub fn width(text: &str) -> usize {
     UnicodeWidthStr::width(text)
@@ -231,14 +229,14 @@ mod tests {
     fn a_cell_on_one_line_marks_its_newlines() {
         assert_eq!(cell_line(&Cell::Text("a\nb\tc".into())), "a↵b→c");
         assert_eq!(cell_line(&Cell::Null), "NULL");
-        assert_eq!(cell_line(&Cell::Nested(serde_json::json!([1, 2]))), "[1,2]");
+        assert_eq!(cell_line(&Cell::Nested("[1, 2]".into())), "[1,2]");
     }
 
     #[test]
     fn a_cell_in_full_keeps_its_lines() {
         assert_eq!(cell_full(&Cell::Text("a\nb".into())), "a\nb");
         assert_eq!(
-            cell_full(&Cell::Nested(serde_json::json!({"a": 1}))),
+            cell_full(&Cell::Nested("{\"a\":1}".into())),
             "{\n  \"a\": 1\n}"
         );
     }

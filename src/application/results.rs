@@ -25,8 +25,11 @@ pub struct ResultsView {
     /// The first rows of the statement were cancelled: the grid, if any, still
     /// holds those of the one before.
     pub cancelled: bool,
-    /// The rows are only the first ones: the row limit stopped the query.
+    /// The rows are only the first ones: the row limit stopped the query, or
+    /// what the rows take in memory.
     pub truncated: bool,
+    /// It was what they take in memory.
+    pub oversized: bool,
     /// How many statements returned rows; the last result shows.
     pub result_count: usize,
     pub elapsed: Option<std::time::Duration>,

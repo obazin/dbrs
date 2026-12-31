@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(equal_to(Cell::Null).unwrap(), "a IS NULL");
         assert!(equal_to(Cell::Text("a\0b".into())).is_err());
         assert!(equal_to(Cell::Text("a".repeat(LONGEST_VALUE + 1))).is_err());
-        assert!(equal_to(Cell::Nested(serde_json::json!([1]))).is_err());
+        assert!(equal_to(Cell::Nested("[1]".into())).is_err());
     }
 
     #[test]

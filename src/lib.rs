@@ -17,6 +17,7 @@ pub mod core;
 pub mod duckdb;
 pub mod format;
 pub mod grid;
+pub mod json_text;
 pub mod password_prompt;
 pub mod sqlite;
 pub mod theme;

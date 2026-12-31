@@ -12,6 +12,8 @@ use crate::grid::Grid;
 /// The most text copied: terminals drop a longer one without a word.
 const LARGEST_COPY: usize = 1 << 20;
 
+const TOO_LARGE: &str = "too large for the terminal's clipboard: copy less than 1 MiB";
+
 /// Said of a value that was not read whole: a copy of its start would pass for
 /// all of it.
 const CUT_VALUE: &str = "only the start of a long value was read: it cannot be copied";
@@ -23,7 +25,7 @@ fn is_cut(cell: &Cell) -> bool {
 impl Application {
     pub(super) fn copy(&mut self, text: String, what: &str) {
         if text.len() > LARGEST_COPY {
-            self.refuse("too large for the terminal's clipboard: copy less than 1 MiB");
+            self.refuse(TOO_LARGE);
             return;
         }
         self.clipboard = Some(text);
@@ -70,11 +72,22 @@ impl Application {
             .iter()
             .map(|index| grid.columns[*index].name.as_str())
             .collect();
-        let rows: Vec<Vec<Cell>> = grid
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| grid.marked_rows.is_empty() || grid.marked_rows.contains(index))
+        let chosen = || {
+            let rows = grid.rows.iter().enumerate();
+            rows.filter(|(index, _)| {
+                grid.marked_rows.is_empty() || grid.marked_rows.contains(index)
+            })
+        };
+        // Before anything is written: no format is shorter than its values.
+        let length: usize = chosen()
+            .flat_map(|(_, row)| columns.iter().filter_map(|index| row.get(*index)))
+            .map(Cell::text_length)
+            .sum();
+        if length > LARGEST_COPY {
+            self.refuse(TOO_LARGE);
+            return;
+        }
+        let rows: Vec<Vec<Cell>> = chosen()
             .map(|(_, row)| {
                 columns
                     .iter()

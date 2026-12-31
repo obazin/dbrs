@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::{Application, Loadable, Outcome, Popup, StatusKind};
 use crate::core::catalog::{RelationDetails, RowEstimate};
 use crate::core::cli::QueryError;
-use crate::core::query_output::{QueryOutput, ResultSet};
+use crate::core::query_output::{MAX_OUTPUT_BYTES, QueryOutput, ResultSet};
 use crate::core::runner::{Completion, Slot};
 use crate::core::sql::browse::Browse;
 use crate::format;
@@ -114,6 +114,7 @@ impl Application {
         let paged = self.browse().and_then(Browse::relation_name).is_some();
         self.results.result_count = output.result_sets.len();
         self.results.truncated = output.truncated;
+        self.results.oversized = output.oversized;
         self.results.elapsed = Some(elapsed);
         let set = output.result_sets.into_iter().last().unwrap_or_default();
         self.results.exhausted =
@@ -130,6 +131,10 @@ impl Application {
         let rows = format::grouped_count(loaded as u64);
         let elapsed = format::duration(elapsed);
         self.inform(match (paged, self.results.truncated) {
+            _ if self.results.oversized => format!(
+                "first {rows} rows: the next ones take more than the {} MiB dbrs reads",
+                MAX_OUTPUT_BYTES >> 20
+            ),
             (true, _) => format!("{rows} rows loaded · {elapsed}"),
             (false, true) => format!("first {rows} rows · {elapsed}"),
             (false, false) => format!("{rows} rows · {elapsed}"),
@@ -277,5 +282,34 @@ mod tests {
             assert_eq!(grid.columns.len(), 1, "{:?} came first", answers[0].0);
             assert_eq!(grid.columns[0].data_type.as_deref(), Some("INTEGER"));
         }
+    }
+
+    #[test]
+    fn rows_cut_by_their_size_say_so_and_ask_for_no_more() {
+        let startup = "[{\"version\":\"v1\",\"database_name\":\"shop\"}]\n\
+             [{\"schema_name\":\"main\",\"relation_name\":\"large\",\"kind\":\"table\"}]\n[]\n";
+        let settings = Settings {
+            row_limit: 10,
+            page_size: 10,
+        };
+        let mut application = Application::new(
+            DatabaseCli::new(&Duckdb, "/nonexistent/duckdb", "/nonexistent/file"),
+            Startup::from_output(&parse_output(startup).unwrap()).unwrap(),
+            settings,
+        );
+        let mut output = parse_output("[{\"id\":1},\n{\"id\":2}]\n").unwrap();
+        output.truncated = true;
+        output.oversized = true;
+        application.apply(Completion {
+            slot: Slot::Rows,
+            elapsed: Duration::ZERO,
+            result: Ok(output),
+        });
+        let status = application.status.as_ref().unwrap().text.clone();
+        assert!(
+            status.contains("first 2 rows") && status.contains("256 MiB"),
+            "{status}"
+        );
+        assert!(application.results.exhausted);
     }
 }
