@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod duckdb_cli;
 pub mod format;
 pub mod grid;
+pub mod plan;
 pub mod query_output;
 pub mod runner;
 pub mod sql;

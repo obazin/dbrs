@@ -10,6 +10,7 @@ use ddb_rs::catalog::{
     RelationDetails, RelationKind, RelationName, STARTUP_STATEMENT, Startup, details_statement,
 };
 use ddb_rs::duckdb_cli::{DuckdbCli, QueryError};
+use ddb_rs::plan::{Plan, explain_statement};
 use ddb_rs::query_output::Cell;
 use ddb_rs::runner::{Runner, Slot};
 use ddb_rs::sql::browse::{Browse, Condition, Operator};
@@ -528,4 +529,53 @@ fn a_filtered_page_and_its_count_agree_on_awkward_values() {
     assert_eq!(filtered.last().unwrap().rows, set.rows[..1]);
     let counted = cli.run(&browse.count_statement(), usize::MAX).unwrap();
     assert_eq!(counted.last().unwrap().rows[0][0].as_unsigned(), Some(1));
+}
+
+#[test]
+fn a_plan_is_read_estimated_then_measured() {
+    let fixture = fixture();
+    let sql = "SELECT category, count(*) FROM products WHERE stock > 2100 GROUP BY category;";
+    for analyze in [false, true] {
+        let output = cli(&fixture)
+            .start_document(&explain_statement(sql, analyze))
+            .unwrap()
+            .finish()
+            .unwrap();
+        let plan = Plan::from_output(&output).unwrap();
+        assert_eq!(plan.analyzed, analyze);
+        let scan = plan
+            .steps
+            .iter()
+            .find(|step| step.name.contains("SCAN"))
+            .expect("a scan");
+        assert!(scan.depth > 0);
+        assert_eq!(scan.rows.is_some(), analyze);
+        assert_eq!(scan.seconds.is_some(), analyze);
+    }
+}
+
+#[test]
+fn the_statements_after_an_explained_one_are_not_read() {
+    let fixture = fixture();
+    let sql = "SELECT 1; SELECT range FROM range(100000000000);";
+    let output = cli(&fixture)
+        .start_document(&explain_statement(sql, false))
+        .unwrap()
+        .finish()
+        .unwrap();
+    assert_eq!(output.last().unwrap().rows.len(), 1);
+    assert!(!Plan::from_output(&output).unwrap().steps.is_empty());
+}
+
+#[test]
+fn measuring_a_statement_that_writes_is_refused() {
+    let fixture = fixture();
+    let result = cli(&fixture)
+        .start_document(&explain_statement("DELETE FROM products", true))
+        .unwrap()
+        .finish();
+    match result {
+        Err(QueryError::Database(message)) => assert!(message.contains("read-only"), "{message}"),
+        other => panic!("gave {other:?}"),
+    }
 }
