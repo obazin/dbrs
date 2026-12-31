@@ -6,16 +6,22 @@
 //!   installing extensions), the dot commands that reach outside (`.shell`,
 //!   `.output`), and locks the configuration so no statement turns them back on;
 //! - `-no-init` skips `~/.duckdbrc`, which could change the output format.
+//!
+//! An encrypted file is opened another way, as locked ([`encryption`]).
 
 pub mod catalog;
+pub mod encryption;
 pub mod plan;
 pub mod statements;
 
 use std::ffi::OsString;
 use std::path::Path;
 
+pub use encryption::{is_duckdb_file, is_encrypted, is_wrong_password};
+
 use crate::core::catalog::{Relation, RelationDetails, RelationKind, RelationName, Startup};
 use crate::core::engine::Engine;
+use crate::core::password::Password;
 use crate::core::plan::Plan;
 use crate::core::query_output::{Cell, Notation, OutputParser, QueryOutput};
 use crate::core::sql::browse::{Browse, Operator};
@@ -40,7 +46,10 @@ impl Engine for Duckdb {
         "--duckdb"
     }
 
-    fn arguments(&self, database: &Path, sql: &str) -> Vec<OsString> {
+    fn arguments(&self, database: &Path, password: Option<&Password>, sql: &str) -> Vec<OsString> {
+        if password.is_some() {
+            return encryption::arguments(sql);
+        }
         let mut arguments: Vec<OsString> = ["-readonly", "-safe", "-no-init", "-json"]
             .map(OsString::from)
             .to_vec();
@@ -48,8 +57,16 @@ impl Engine for Duckdb {
         arguments
     }
 
+    fn unlock_statements(&self, database: &Path, password: &Password) -> Option<String> {
+        Some(encryption::unlock_statements(database, password))
+    }
+
     fn notation(&self) -> Notation {
         NOTATION
+    }
+
+    fn message(&self, printed: &str) -> String {
+        encryption::explained(encryption::without_lock_notices(printed))
     }
 
     fn startup_statement(&self) -> String {
@@ -95,8 +112,14 @@ impl Engine for Duckdb {
         "SUMMARIZE"
     }
 
-    fn plan_arguments(&self, database: &Path, sql: &str, analyze: bool) -> Vec<OsString> {
-        self.arguments(database, &plan::explain_statement(sql, analyze))
+    fn plan_arguments(
+        &self,
+        database: &Path,
+        password: Option<&Password>,
+        sql: &str,
+        analyze: bool,
+    ) -> Vec<OsString> {
+        self.arguments(database, password, &plan::explain_statement(sql, analyze))
     }
 
     /// The CLI prints a plan as one JSON document, whatever its output format.

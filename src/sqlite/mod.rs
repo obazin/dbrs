@@ -35,6 +35,7 @@ use crate::core::catalog::{
     Catalog, Relation, RelationDetails, RelationName, RowEstimate, Startup,
 };
 use crate::core::engine::Engine;
+use crate::core::password::Password;
 use crate::core::plan::Plan;
 use crate::core::query_output::{Cell, Notation, OutputParser, QueryOutput};
 use crate::core::sql::browse::{Browse, Operator};
@@ -104,7 +105,7 @@ impl Engine for Sqlite {
         "--sqlite"
     }
 
-    fn arguments(&self, database: &Path, sql: &str) -> Vec<OsString> {
+    fn arguments(&self, database: &Path, _password: Option<&Password>, sql: &str) -> Vec<OsString> {
         let mut arguments = read_only_arguments(database);
         arguments.push(sql_argument(sql));
         arguments
@@ -183,7 +184,13 @@ impl Engine for Sqlite {
         summary::summary_statement(relation, &details.columns)
     }
 
-    fn plan_arguments(&self, database: &Path, sql: &str, analyze: bool) -> Vec<OsString> {
+    fn plan_arguments(
+        &self,
+        database: &Path,
+        _password: Option<&Password>,
+        sql: &str,
+        analyze: bool,
+    ) -> Vec<OsString> {
         let mut arguments = read_only_arguments(database);
         arguments.extend(plan::plan_commands(sql, analyze));
         arguments
@@ -247,9 +254,9 @@ mod tests {
 
     #[test]
     fn sql_never_starts_an_argument() {
-        let arguments = Sqlite.arguments(Path::new("./shop.db"), "-cmd .shell");
+        let arguments = Sqlite.arguments(Path::new("./shop.db"), None, "-cmd .shell");
         assert_eq!(arguments.last().unwrap(), " -cmd .shell");
-        let arguments = Sqlite.plan_arguments(Path::new("./shop.db"), ".shell", true);
+        let arguments = Sqlite.plan_arguments(Path::new("./shop.db"), None, ".shell", true);
         assert!(arguments.iter().all(|argument| argument != ".shell"));
     }
 }

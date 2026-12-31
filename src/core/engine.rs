@@ -7,6 +7,7 @@ use std::fmt::Debug;
 use std::path::Path;
 
 use super::catalog::{Catalog, Relation, RelationDetails, RelationName, RowEstimate, Startup};
+use super::password::Password;
 use super::plan::Plan;
 use super::query_output::{Cell, Notation, OutputParser, QueryOutput};
 use super::sql::browse::{Browse, Operator};
@@ -25,8 +26,16 @@ pub trait Engine: Debug + Send + Sync {
     // ── Running the CLI ─────────────────────────────────────────────────
 
     /// The CLI's arguments to run `sql` on `database` and print its rows as
-    /// JSON. They open the file read-only and turn file system access off.
-    fn arguments(&self, database: &Path, sql: &str) -> Vec<OsString>;
+    /// JSON. They open the file read-only and turn file system access off. With
+    /// a password, which they never hold, the file is opened by
+    /// [`Engine::unlock_statements`] first.
+    fn arguments(&self, database: &Path, password: Option<&Password>, sql: &str) -> Vec<OsString>;
+
+    /// What the CLI reads from its standard input to open an encrypted
+    /// `database`; `None` from an engine that opens none.
+    fn unlock_statements(&self, _database: &Path, _password: &Password) -> Option<String> {
+        None
+    }
 
     /// How the CLI writes what JSON has no word for.
     fn notation(&self) -> Notation;
@@ -93,7 +102,13 @@ pub trait Engine: Debug + Send + Sync {
 
     /// The CLI's arguments to give the plan of `sql`, measured by running it
     /// when `analyze` is set.
-    fn plan_arguments(&self, database: &Path, sql: &str, analyze: bool) -> Vec<OsString>;
+    fn plan_arguments(
+        &self,
+        database: &Path,
+        password: Option<&Password>,
+        sql: &str,
+        analyze: bool,
+    ) -> Vec<OsString>;
 
     /// What reads the output of [`Engine::plan_arguments`].
     fn plan_parser(&self) -> OutputParser;

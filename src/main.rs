@@ -1,6 +1,6 @@
 //! `dbrs <file>`: opens the explorer on a DuckDB or SQLite file.
 
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -10,12 +10,16 @@ use clap::Parser;
 use crossterm::clipboard::CopyToClipboard;
 use crossterm::execute;
 use dbrs::application::{Application, Settings};
+use dbrs::core::catalog::Startup;
 use dbrs::core::cli::DatabaseCli;
 use dbrs::core::engine::Engine;
-use dbrs::duckdb::Duckdb;
+use dbrs::core::password::Password;
+use dbrs::duckdb::{Duckdb, is_duckdb_file, is_encrypted, is_wrong_password};
+use dbrs::password_prompt::{Answer, PasswordPrompt};
 use dbrs::sqlite::{Sqlite, is_sqlite_file};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 
 /// Browse the tables, schema and data of a DuckDB or SQLite file, read-only.
 ///
@@ -69,13 +73,16 @@ fn run(arguments: Arguments) -> anyhow::Result<()> {
         (&Duckdb, &arguments.duckdb)
     };
     let cli = DatabaseCli::new(engine, executable, &arguments.database);
-    // Read the catalog before taking over the terminal: a missing CLI, a file
-    // that is no database or one another process holds open fails here, with
-    // the database's own message.
-    let output = cli
-        .run(&engine.startup_statement(), usize::MAX)
+    let is_known = is_sqlite || is_duckdb_file(&arguments.database)?;
+    let (cli, startup) = open(cli)
+        .map_err(|error| {
+            if is_known {
+                error
+            } else {
+                error.context(UNKNOWN_FILE)
+            }
+        })
         .with_context(|| format!("cannot open {}", arguments.database.display()))?;
-    let startup = engine.read_startup(&output).map_err(anyhow::Error::msg)?;
     let settings = Settings {
         row_limit: arguments.row_limit,
         page_size: arguments.page_size,
@@ -87,6 +94,90 @@ fn run(arguments: Arguments) -> anyhow::Result<()> {
     ratatui::restore();
     application.shutdown();
     result
+}
+
+/// Reads the catalog before taking over the terminal: a missing CLI, a file
+/// that is no database or one another process holds open fails here, with the
+/// database's own message. The password of an encrypted file is asked for first.
+fn open(cli: DatabaseCli) -> anyhow::Result<(DatabaseCli, Startup)> {
+    let read_catalog = |cli: &DatabaseCli| cli.run(&cli.engine().startup_statement(), usize::MAX);
+    let (cli, output) = if is_encrypted(cli.database())? {
+        let mut attempt = 1;
+        loop {
+            let unlocked = cli.clone().with_password(ask_password()?);
+            match read_catalog(&unlocked) {
+                Ok(output) => break (unlocked, output),
+                Err(error) if is_wrong_password(&error) && attempt < PASSWORD_ATTEMPTS => {
+                    attempt += 1;
+                    eprintln!("This is not its password.");
+                }
+                Err(error) if is_wrong_password(&error) => bail!("this is not its password"),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    } else {
+        let output = read_catalog(&cli)?;
+        (cli, output)
+    };
+    let startup = cli
+        .engine()
+        .read_startup(&output)
+        .map_err(anyhow::Error::msg)?;
+    Ok((cli, startup))
+}
+
+/// Said of a file that starts as neither database does.
+const UNKNOWN_FILE: &str =
+    "it is no DuckDB or SQLite file, or a SQLite file that is encrypted, which dbrs does not open";
+
+/// How many times a password is asked for.
+const PASSWORD_ATTEMPTS: usize = 3;
+
+/// Asks for the password on the terminal, which shows none of what is typed.
+fn ask_password() -> anyhow::Result<Password> {
+    if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
+        bail!("it is encrypted, and its password can only be typed in a terminal");
+    }
+    eprint!("The file is encrypted. Password: ");
+    let answer = {
+        let _hidden = RawMode::enable()?;
+        read_password()
+    };
+    eprintln!();
+    answer?.context("no password was given")
+}
+
+/// The terminal showing nothing of what is typed, until this is dropped, by a
+/// panic too.
+struct RawMode;
+
+impl RawMode {
+    fn enable() -> io::Result<RawMode> {
+        enable_raw_mode()?;
+        Ok(RawMode)
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+    }
+}
+
+/// Reads the keys up to a password, or `None` when it is given up.
+fn read_password() -> io::Result<Option<Password>> {
+    let mut prompt = PasswordPrompt::default();
+    loop {
+        if let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+        {
+            match prompt.handle_key(key) {
+                Answer::Typing => {}
+                Answer::Given(password) => return Ok(Some(password)),
+                Answer::Cancelled => return Ok(None),
+            }
+        }
+    }
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, application: &mut Application) -> anyhow::Result<()> {

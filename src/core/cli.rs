@@ -11,7 +11,7 @@
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +20,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::engine::Engine;
+use super::password::Password;
 use super::query_output::{Flow, MAX_ROW_BYTES, Notation, OutputParser, QueryOutput, row_too_long};
 
 /// Why a query gave no result.
@@ -54,6 +55,7 @@ pub struct DatabaseCli {
     engine: &'static dyn Engine,
     executable: PathBuf,
     database: PathBuf,
+    password: Option<Password>,
 }
 
 impl DatabaseCli {
@@ -66,6 +68,15 @@ impl DatabaseCli {
             engine,
             executable: executable.into(),
             database: database.into(),
+            password: None,
+        }
+    }
+
+    /// The same CLI, for a file encrypted with `password`.
+    pub fn with_password(self, password: Password) -> DatabaseCli {
+        DatabaseCli {
+            password: Some(password),
+            ..self
         }
     }
 
@@ -87,7 +98,7 @@ impl DatabaseCli {
         }
     }
 
-    fn command(&self, arguments: Vec<OsString>) -> Command {
+    fn command(&self, arguments: Vec<OsString>, stdin: Stdio) -> Command {
         #[expect(
             clippy::disallowed_methods,
             reason = "the one place a query's process is built, with its engine's read-only flags"
@@ -95,7 +106,7 @@ impl DatabaseCli {
         let mut command = Command::new(&self.executable);
         command
             .args(arguments)
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         command
@@ -105,7 +116,8 @@ impl DatabaseCli {
     pub fn start(&self, sql: &str, row_limit: usize) -> Result<RunningQuery, QueryError> {
         self.check(sql)?;
         self.start_with(
-            self.engine.arguments(&self.database_argument(), sql),
+            self.engine
+                .arguments(&self.database_argument(), self.password.as_ref(), sql),
             OutputParser::new(self.engine.notation(), row_limit),
         )
     }
@@ -115,8 +127,12 @@ impl DatabaseCli {
     pub fn start_plan(&self, sql: &str, analyze: bool) -> Result<RunningQuery, QueryError> {
         self.check(sql)?;
         self.start_with(
-            self.engine
-                .plan_arguments(&self.database_argument(), sql, analyze),
+            self.engine.plan_arguments(
+                &self.database_argument(),
+                self.password.as_ref(),
+                sql,
+                analyze,
+            ),
             self.engine.plan_parser(),
         )
     }
@@ -135,7 +151,16 @@ impl DatabaseCli {
         parser: OutputParser,
     ) -> Result<RunningQuery, QueryError> {
         let program = self.engine.program();
-        let mut child = self.command(arguments).spawn().map_err(|error| {
+        // Closed, but for the password of an encrypted file.
+        let unlock = self.password.as_ref().and_then(|password| {
+            self.engine
+                .unlock_statements(&self.database_argument(), password)
+        });
+        let stdin = match unlock {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        };
+        let mut child = self.command(arguments, stdin).spawn().map_err(|error| {
             let executable = self.executable.display();
             if error.kind() == io::ErrorKind::NotFound {
                 let option = self.engine.option();
@@ -155,6 +180,11 @@ impl DatabaseCli {
                 "the {program} CLI started without its output pipes"
             )));
         };
+        // Closed once written. A CLI that has already stopped does not read it,
+        // and says why on its own.
+        if let (Some(mut stdin), Some(unlock)) = (child.stdin.take(), unlock) {
+            let _ = stdin.write_all(unlock.as_bytes());
+        }
         // Read on its own thread, so a long error never fills the pipe while
         // the rows are being read.
         let stderr_reader = thread::spawn(move || read_message(&mut stderr));
@@ -342,6 +372,8 @@ impl RunningQuery {
         }
         let status = wait_for(&self.child);
         let stderr = self.stderr_reader.join().unwrap_or_default();
+        // Empty when the CLI printed nothing that is about the query.
+        let message = self.engine.message(stderr.trim());
         if self.cancelled.load(Ordering::SeqCst) {
             return Err(QueryError::Cancelled);
         }
@@ -349,11 +381,10 @@ impl RunningQuery {
         // so its status says nothing about the query. The kill writes nothing
         // to stderr: a message there is the CLI's own, and explains the output.
         if let Reading::Failed(error) = reading {
-            let message = stderr.trim();
             return Err(if message.is_empty() {
                 QueryError::Output(error)
             } else {
-                QueryError::Database(self.engine.message(message))
+                QueryError::Database(message)
             });
         }
         if reading == Reading::Stopped {
@@ -361,11 +392,10 @@ impl RunningQuery {
         }
         let succeeded = status.map(|status| status.success()).unwrap_or(false);
         if !succeeded {
-            let message = stderr.trim();
             return Err(QueryError::Database(if message.is_empty() {
                 format!("the {program} CLI stopped without a message")
             } else {
-                self.engine.message(message)
+                message
             }));
         }
         Ok(parser.finish())

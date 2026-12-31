@@ -10,6 +10,7 @@
 pub mod catalog;
 pub mod cli;
 pub mod engine;
+pub mod password;
 pub mod plan;
 pub mod query_output;
 pub mod runner;

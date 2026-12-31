@@ -29,6 +29,20 @@ A run starts in about ten milliseconds, even on a file of several gigabytes.
 
 DuckDB lets several read-only processes share a file, but not a file another process holds open for writing: dbrs then stops at start with DuckDB's message, which names the process holding the lock.
 
+An encrypted file is recognised by its header, and dbrs asks for its password in the terminal before the interface opens, showing nothing of what is typed. The password is kept in memory while the file is open and reaches the CLI through its standard input: it is in no argument, no environment variable and no file. DuckDB takes a password from `ATTACH` only, which `-safe` refuses, so such a file runs another way:
+
+```sh
+duckdb -bail -no-init -json :memory: -f /dev/stdin -cmd "$LOCK" -cmd .safe_mode -c <sql>
+```
+
+- Standard input holds one `ATTACH … (READ_ONLY, …)` of the opened file, with the loading of extensions off, and what makes it the only database of the run.
+- `$LOCK` then turns off file system access as `-safe` does, takes the local file system away, so that the file cannot be attached again to write, and locks the configuration.
+- `.safe_mode` turns off the dot commands that reach outside.
+
+The disk being closed, a query that does not fit in memory fails instead of leaving decrypted rows there.
+
+A file encrypted with another cipher than DuckDB's default, GCM, is not opened. Encryption needs the `duckdb` CLI 1.4 or later.
+
 ### SQLite
 
 ```sh
@@ -41,6 +55,8 @@ sqlite3 -readonly -safe -init /dev/null -batch -bail -json -cmd '.timeout 5000' 
 - `-init /dev/null` skips `~/.sqliterc`, which could change the output format, and `.timeout` waits up to five seconds for another process to finish writing.
 
 Safe mode lets two tables through that reach other files, `fsdir` and `zipfile`. dbrs runs no statement that names them, nor one that names what could get around the check (`sha1_query`, `sha3_query`, `query_only`, `writable_schema`) or holds a variable (`$a`, `@a`, `:a`), which would have no value. This goes for a column of that name too: its table still opens, but sorting or filtering by it is refused. A file that holds a virtual table defined with `fsdir` or `zipfile` is not opened, since reading that table can read another file.
+
+An encrypted SQLite file is not opened: the `sqlite3` CLI has no encryption.
 
 Beside a database in WAL mode, SQLite itself may leave its `-shm` and `-wal` files, and it cannot open one without them in a folder it cannot write to. The database file does not change.
 
