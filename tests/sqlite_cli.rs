@@ -123,6 +123,99 @@ fn a_foreign_key_that_names_no_column_goes_to_the_primary_key() {
     assert_eq!(references[0].referenced_columns, ["kind", "code"]);
 }
 
+/// What it references has no column to name: the key shows as it is written.
+#[test]
+fn a_foreign_key_to_nothing_keeps_its_text() {
+    let fixture = empty_sqlite_fixture();
+    fixture.write(
+        "CREATE TABLE plain(a); CREATE TABLE single(id INTEGER PRIMARY KEY); \
+         CREATE TABLE lost(a REFERENCES nowhere ON DELETE CASCADE, b REFERENCES plain, \
+         c REFERENCES nowhere(x), d REFERENCES single, FOREIGN KEY(a, b) REFERENCES single)",
+    );
+    let statement = Sqlite.details_statement(&main_name("lost"));
+    let output = fixture.cli().run(&statement, usize::MAX).unwrap();
+    let details = Sqlite.read_details(&output).unwrap();
+    let mut texts: Vec<&str> = details
+        .constraints
+        .iter()
+        .map(|constraint| constraint.text.as_str())
+        .collect();
+    texts.sort_unstable();
+    assert_eq!(
+        texts,
+        [
+            "FOREIGN KEY(a) REFERENCES nowhere ON DELETE CASCADE",
+            "FOREIGN KEY(a, b) REFERENCES single",
+            "FOREIGN KEY(b) REFERENCES plain",
+            "FOREIGN KEY(c) REFERENCES nowhere(x)",
+            "FOREIGN KEY(d) REFERENCES single(id)",
+        ]
+    );
+}
+
+/// A view that lost its table fails whatever reads its columns.
+#[test]
+fn a_foreign_key_to_a_broken_view_keeps_the_structure() {
+    let fixture = empty_sqlite_fixture();
+    fixture.write(
+        "CREATE TABLE gone(a); CREATE VIEW broken AS SELECT a FROM gone; \
+         CREATE TABLE holder(a REFERENCES broken); DROP TABLE gone",
+    );
+    let statement = Sqlite.details_statement(&main_name("holder"));
+    let output = fixture.cli().run(&statement, usize::MAX).unwrap();
+    let details = Sqlite.read_details(&output).unwrap();
+    assert_eq!(details.columns.len(), 1);
+    assert_eq!(
+        details.constraints[0].text,
+        "FOREIGN KEY(a) REFERENCES broken"
+    );
+}
+
+/// By table, then as SQLite numbers the keys of one, whatever they reference.
+#[test]
+fn the_foreign_keys_come_in_one_order() {
+    let fixture = empty_sqlite_fixture();
+    fixture.write(
+        "CREATE TABLE zebra(id INTEGER PRIMARY KEY); CREATE TABLE pair(a, b, PRIMARY KEY(b, a)); \
+         CREATE TABLE gamma(r REFERENCES zebra); \
+         CREATE TABLE beta(x REFERENCES zebra, y REFERENCES zebra, p, q, FOREIGN KEY(p, q) REFERENCES pair); \
+         CREATE TABLE Alpha(z REFERENCES zebra)",
+    );
+    let keys: Vec<String> = startup(&fixture)
+        .catalog
+        .foreign_keys
+        .iter()
+        .map(|key| format!("{} {}", key.relation.name, key.columns.join(" ")))
+        .collect();
+    assert_eq!(keys, ["Alpha z", "beta p q", "beta y", "beta x", "gamma r"]);
+}
+
+/// SQLite calls it a mismatch: it pairs with no part of the primary key.
+#[test]
+fn a_foreign_key_shorter_than_the_primary_key_pairs_with_nothing() {
+    let fixture = empty_sqlite_fixture();
+    fixture.write(
+        "CREATE TABLE pair(code, kind, PRIMARY KEY(code, kind)); \
+         CREATE TABLE short(a REFERENCES pair); \
+         CREATE TABLE whole(a, b, FOREIGN KEY(a, b) REFERENCES Pair)",
+    );
+    let catalog = startup(&fixture).catalog;
+    assert!(catalog.references(&main_name("short")).is_empty());
+    let whole = catalog.references(&main_name("whole"));
+    assert_eq!(whole[0].referenced_columns, ["code", "kind"]);
+    let text = |name: &str| {
+        let statement = Sqlite.details_statement(&main_name(name));
+        let output = fixture.cli().run(&statement, usize::MAX).unwrap();
+        let details = Sqlite.read_details(&output).unwrap();
+        details.constraints[0].text.clone()
+    };
+    assert_eq!(text("short"), "FOREIGN KEY(a) REFERENCES pair");
+    assert_eq!(
+        text("whole"),
+        "FOREIGN KEY(a, b) REFERENCES pair(code, kind)"
+    );
+}
+
 #[test]
 fn the_tables_are_counted_up_to_a_limit() {
     let fixture = sqlite_fixture();

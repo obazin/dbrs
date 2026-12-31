@@ -22,7 +22,8 @@ use crate::core::sql::{qualified_name, quote_literal};
 
 /// What the explorer reads once, at start: SQLite's version, the relations and
 /// the foreign keys. A key can leave out the columns it references, which are
-/// then the primary key, and names a table and columns in any letter case.
+/// then the primary key when it has as many, and names a table and columns in
+/// any letter case.
 ///
 /// The functions are named in `temp`, which holds nothing of the file's: a table
 /// of the file that has the name of one would stand in for it otherwise.
@@ -37,15 +38,19 @@ WITH relations AS MATERIALIZED (
   SELECT relations.name AS table_name, info.cid, info.name, info.pk
   FROM relations, temp.pragma_table_xinfo(relations.name, 'main') AS info
   WHERE relations.type = 'table' AND info.hidden <> 1
+), keys AS MATERIALIZED (
+  SELECT relations.name AS table_name, list.*, count(*) OVER (PARTITION BY relations.name, list.id) AS size
+  FROM relations, temp.pragma_foreign_key_list(relations.name, 'main') AS list
+  WHERE relations.type = 'table'
 ), key_columns AS MATERIALIZED (
-  SELECT referencing.name AS table_name, referenced.name AS referenced_table, key.id, key.seq, key.\"from\" AS column_name, (
-    SELECT name FROM table_columns
-    WHERE table_name = referenced.name
-      AND CASE WHEN key.\"to\" IS NULL THEN pk = key.seq + 1 ELSE name = key.\"to\" COLLATE NOCASE END
-  ) AS referenced_column
-  FROM relations AS referencing, temp.pragma_foreign_key_list(referencing.name, 'main') AS key
-  JOIN relations AS referenced ON referenced.name = key.\"table\" COLLATE NOCASE
-  WHERE referencing.type = 'table'
+  SELECT key.table_name, referenced.name AS referenced_table, key.id, key.seq, key.\"from\" AS column_name, CASE
+    WHEN key.\"to\" IS NOT NULL THEN (
+      SELECT name FROM table_columns WHERE table_name = referenced.name AND name = key.\"to\" COLLATE NOCASE
+    )
+    WHEN (SELECT max(pk) FROM table_columns WHERE table_name = referenced.name) = key.size
+    THEN (SELECT name FROM table_columns WHERE table_name = referenced.name AND pk = key.seq + 1)
+  END AS referenced_column
+  FROM keys AS key JOIN relations AS referenced ON referenced.name = key.\"table\" COLLATE NOCASE
 )
 SELECT 'about' AS part, json_object('version', sqlite_version(), 'database_name', 'main') AS entry
 UNION ALL
@@ -75,7 +80,9 @@ SELECT 'foreign_key', json_object(
   'referenced_column_names', json((SELECT json_group_array(referenced_column) FROM (
     SELECT referenced_column FROM key_columns AS part WHERE part.table_name = keys.table_name AND part.id = keys.id ORDER BY seq
   )))
-) FROM (SELECT DISTINCT table_name, id, referenced_table FROM key_columns) AS keys
+) FROM (
+  SELECT DISTINCT table_name, id, referenced_table FROM key_columns ORDER BY table_name COLLATE NOCASE, table_name, id
+) AS keys
 UNION ALL
 SELECT 'file_system', json_object('name', CAST(name AS TEXT), 'sql', CAST(sql AS TEXT))
 FROM sqlite_schema WHERE CAST(sql AS TEXT) LIKE '%fsdir%' OR CAST(sql AS TEXT) LIKE '%zipfile%'";
@@ -109,6 +116,9 @@ pub fn read_startup(output: &QueryOutput) -> Result<Startup, String> {
 
 /// The columns, constraints, indexes and triggers of a relation. SQLite keeps
 /// the `CHECK` constraints in the `CREATE` statement only, which shows below.
+///
+/// A foreign key that names no column references the primary key, looked up in
+/// tables only: asking for the columns of a broken view fails the statement.
 pub fn details_statement(relation: &RelationName) -> String {
     let name = quote_literal(&relation.name);
     format!(
@@ -125,13 +135,21 @@ WITH columns AS MATERIALIZED (
   SELECT indexes.name AS index_name, info.seqno, info.name
   FROM indexes, temp.pragma_index_info(indexes.name, 'main') AS info
   WHERE indexes.origin = 'u'
+), primary_columns AS MATERIALIZED (
+  SELECT tables.id, info.pk, info.name, count(*) OVER (PARTITION BY tables.id) AS size
+  FROM (
+    SELECT key.id, list.name FROM temp.pragma_foreign_key_list({name}, 'main') AS key
+    JOIN temp.pragma_table_list AS list ON list.name = key.\"table\" COLLATE NOCASE
+    WHERE key.seq = 0 AND list.schema = 'main' AND list.type IN ('table', 'shadow')
+  ) AS tables, temp.pragma_table_xinfo(tables.name, 'main') AS info
+  WHERE info.pk > 0
 ), key_columns AS MATERIALIZED (
   SELECT key.id, key.seq, coalesce((
     SELECT name FROM temp.pragma_table_list WHERE schema = 'main' AND name = key.\"table\" COLLATE NOCASE
   ), key.\"table\") AS referenced, key.\"from\" AS name, key.on_update, key.on_delete, coalesce(key.\"to\", (
-    SELECT name FROM temp.pragma_table_xinfo(key.\"table\", 'main') WHERE pk = key.seq + 1
+    SELECT name FROM primary_columns WHERE id = key.id AND pk = key.seq + 1 AND size = key.size
   )) AS referenced_name
-  FROM temp.pragma_foreign_key_list({name}, 'main') AS key
+  FROM (SELECT *, count(*) OVER (PARTITION BY id) AS size FROM temp.pragma_foreign_key_list({name}, 'main')) AS key
 )
 SELECT 'column' AS part, json_object(
   'column_name', name,
@@ -155,7 +173,7 @@ UNION ALL
 SELECT 'constraint', json_object(
   'constraint_type', 'FOREIGN KEY',
   'constraint_text', 'FOREIGN KEY(' || group_concat(name, ', ') || ') REFERENCES ' || referenced
-    || '(' || group_concat(referenced_name, ', ') || ')'
+    || iif(count(referenced_name) = count(*), '(' || group_concat(referenced_name, ', ') || ')', '')
     || iif(on_update = 'NO ACTION', '', ' ON UPDATE ' || on_update)
     || iif(on_delete = 'NO ACTION', '', ' ON DELETE ' || on_delete),
   'constraint_column_names', json_group_array(name)
