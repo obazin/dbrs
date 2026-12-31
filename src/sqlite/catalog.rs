@@ -9,7 +9,8 @@
 //! in are left out.
 //!
 //! An aggregate takes its rows in any order: a list of columns is gathered from
-//! a subquery that sorts them.
+//! a subquery that sorts them. `json` then says that it is a list: from 3.54.1
+//! on, SQLite takes what a subquery gives for a text.
 
 use serde_json::{Map, Value};
 
@@ -53,9 +54,9 @@ SELECT 'relation', json_object(
   'relation_name', name,
   'kind', iif(type = 'view', 'view', 'table'),
   'column_count', ncol,
-  'columns', (
+  'columns', json((
     SELECT json_group_array(name) FROM (SELECT name FROM table_columns WHERE table_name = relations.name ORDER BY cid)
-  ),
+  )),
   'row_identifier', CASE WHEN type = 'view' OR wr THEN NULL ELSE (
     SELECT alias FROM (SELECT 1 AS place, 'rowid' AS alias UNION ALL SELECT 2, '_rowid_' UNION ALL SELECT 3, 'oid')
     WHERE NOT EXISTS (SELECT 1 FROM table_columns WHERE table_name = relations.name AND name = alias COLLATE NOCASE)
@@ -67,13 +68,13 @@ UNION ALL
 SELECT 'foreign_key', json_object(
   'schema_name', 'main',
   'table_name', keys.table_name,
-  'constraint_column_names', (SELECT json_group_array(column_name) FROM (
+  'constraint_column_names', json((SELECT json_group_array(column_name) FROM (
     SELECT column_name FROM key_columns AS part WHERE part.table_name = keys.table_name AND part.id = keys.id ORDER BY seq
-  )),
+  ))),
   'referenced_table', keys.referenced_table,
-  'referenced_column_names', (SELECT json_group_array(referenced_column) FROM (
+  'referenced_column_names', json((SELECT json_group_array(referenced_column) FROM (
     SELECT referenced_column FROM key_columns AS part WHERE part.table_name = keys.table_name AND part.id = keys.id ORDER BY seq
-  ))
+  )))
 ) FROM (SELECT DISTINCT table_name, id, referenced_table FROM key_columns) AS keys
 UNION ALL
 SELECT 'file_system', json_object('name', CAST(name AS TEXT), 'sql', CAST(sql AS TEXT))

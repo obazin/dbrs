@@ -125,14 +125,14 @@ impl Startup {
             version: text("version"),
             database_name: text("database_name"),
             catalog: Catalog {
-                relations: relations_from(relations),
-                foreign_keys: foreign_keys_from(foreign_keys),
+                relations: relations_from(relations)?,
+                foreign_keys: foreign_keys_from(foreign_keys)?,
             },
         })
     }
 }
 
-fn relations_from(result_set: &ResultSet) -> Vec<Relation> {
+fn relations_from(result_set: &ResultSet) -> Result<Vec<Relation>, String> {
     result_set
         .rows
         .iter()
@@ -144,7 +144,7 @@ fn relations_from(result_set: &ResultSet) -> Vec<Relation> {
                     .map(str::to_string)
             };
             let number = |name: &str| result_set.cell(row, name).and_then(Cell::as_unsigned);
-            Relation {
+            Ok(Relation {
                 name: RelationName {
                     schema: text("schema_name").unwrap_or_default(),
                     name: text("relation_name").unwrap_or_default(),
@@ -156,54 +156,71 @@ fn relations_from(result_set: &ResultSet) -> Vec<Relation> {
                 },
                 estimated_rows: number("estimated_size").map(RowEstimate::About),
                 column_count: number("column_count").unwrap_or_default(),
-                columns: names(result_set.cell(row, "columns")),
+                columns: names(result_set.cell(row, "columns"))?
+                    .into_iter()
+                    .flatten()
+                    .collect(),
                 row_identifier: text("row_identifier"),
                 definition: text("sql"),
                 comment: text("comment").filter(|comment| !comment.is_empty()),
-            }
+            })
         })
         .collect()
 }
 
 /// The foreign keys. No engine has one across schemas, so the referenced
 /// table is in the schema of the referencing one.
-fn foreign_keys_from(result_set: &ResultSet) -> Vec<ForeignKey> {
-    result_set
-        .rows
-        .iter()
-        .filter_map(|row| {
-            let text = |name: &str| {
-                result_set
-                    .cell(row, name)
-                    .and_then(Cell::as_text)
-                    .map(str::to_string)
-            };
-            let schema = text("schema_name")?;
-            let key = ForeignKey {
+fn foreign_keys_from(result_set: &ResultSet) -> Result<Vec<ForeignKey>, String> {
+    let mut keys = Vec::new();
+    for row in &result_set.rows {
+        let text = |name: &str| {
+            result_set
+                .cell(row, name)
+                .and_then(Cell::as_text)
+                .map(str::to_string)
+        };
+        let (Some(schema), Some(table), Some(referenced)) = (
+            text("schema_name"),
+            text("table_name"),
+            text("referenced_table"),
+        ) else {
+            continue;
+        };
+        let columns = names(result_set.cell(row, "constraint_column_names"))?;
+        let referenced_columns = names(result_set.cell(row, "referenced_column_names"))?;
+        // The names pair by their places: with one missing, the key is left out.
+        let whole = |names: Vec<Option<String>>| names.into_iter().collect::<Option<Vec<_>>>();
+        let (Some(columns), Some(referenced_columns)) = (whole(columns), whole(referenced_columns))
+        else {
+            continue;
+        };
+        if !columns.is_empty() && columns.len() == referenced_columns.len() {
+            keys.push(ForeignKey {
                 relation: RelationName {
                     schema: schema.clone(),
-                    name: text("table_name")?,
+                    name: table,
                 },
-                columns: names(result_set.cell(row, "constraint_column_names")),
+                columns,
                 referenced: RelationName {
                     schema,
-                    name: text("referenced_table")?,
+                    name: referenced,
                 },
-                referenced_columns: names(result_set.cell(row, "referenced_column_names")),
-            };
-            let paired =
-                !key.columns.is_empty() && key.columns.len() == key.referenced_columns.len();
-            paired.then_some(key)
-        })
-        .collect()
+                referenced_columns,
+            });
+        }
+    }
+    Ok(keys)
 }
 
-/// The names a list of the catalog holds.
-fn names(cell: Option<&Cell>) -> Vec<String> {
-    match cell {
-        Some(Cell::Nested(names)) => serde_json::from_str(names).unwrap_or_default(),
-        _ => Vec::new(),
-    }
+/// The names a list of the catalog holds, null for a column that is gone: none
+/// where there is no list, and an error where something else stands in for it.
+fn names(cell: Option<&Cell>) -> Result<Vec<Option<String>>, String> {
+    let list = match cell {
+        None | Some(Cell::Null) => return Ok(Vec::new()),
+        Some(Cell::Nested(list)) => serde_json::from_str(list).ok(),
+        Some(_) => None,
+    };
+    list.ok_or_else(|| "the catalog query gave no list of names where one belongs".to_string())
 }
 
 impl Catalog {
@@ -328,12 +345,17 @@ impl RelationDetails {
             constraints: constraints
                 .rows
                 .iter()
-                .map(|row| Constraint {
-                    kind: text(constraints, row, "constraint_type").unwrap_or_default(),
-                    text: text(constraints, row, "constraint_text").unwrap_or_default(),
-                    columns: names(constraints.cell(row, "constraint_column_names")),
+                .map(|row| {
+                    Ok(Constraint {
+                        kind: text(constraints, row, "constraint_type").unwrap_or_default(),
+                        text: text(constraints, row, "constraint_text").unwrap_or_default(),
+                        columns: names(constraints.cell(row, "constraint_column_names"))?
+                            .into_iter()
+                            .flatten()
+                            .collect(),
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, String>>()?,
             indexes: indexes
                 .rows
                 .iter()
@@ -438,5 +460,32 @@ mod tests {
         assert!(details.is_primary_key("id"));
         assert!(!details.is_primary_key("name"));
         assert!(details.indexes.is_empty());
+    }
+
+    /// A CLI that prints a list otherwise must not pass for a file without
+    /// foreign keys.
+    #[test]
+    fn a_list_of_names_that_is_none_fails_the_catalog() {
+        let startup = |names: &str| {
+            let output = format!(
+                "[{{\"version\":\"v1\",\"database_name\":\"shop\"}}]\n\
+                 [{{\"schema_name\":\"main\",\"relation_name\":\"sales\",\"kind\":\"table\",\"columns\":{names}}}]\n[]\n"
+            );
+            Startup::from_output(&parse_output(&output).unwrap())
+        };
+        let read = startup("[\"id\",\"a\"]").unwrap();
+        assert_eq!(read.catalog.relations[0].columns, ["id", "a"]);
+        assert!(startup("null").is_ok());
+        let message = startup("\"[\\\"id\\\",\\\"a\\\"]\"").unwrap_err();
+        assert!(message.contains("list of names"), "{message}");
+    }
+
+    /// Without the null, `b` would pair with the column of another.
+    #[test]
+    fn a_foreign_key_that_misses_a_name_is_left_out() {
+        let output = "[{\"version\":\"v1\",\"database_name\":\"shop\"}]\n[]\n\
+             [{\"schema_name\":\"main\",\"table_name\":\"sales\",\"constraint_column_names\":[\"a\",null,\"b\"],\"referenced_table\":\"shops\",\"referenced_column_names\":[\"x\",\"y\",null]}]\n";
+        let startup = Startup::from_output(&parse_output(output).unwrap()).unwrap();
+        assert!(startup.catalog.foreign_keys.is_empty());
     }
 }
