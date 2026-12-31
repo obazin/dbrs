@@ -55,7 +55,7 @@ sqlite3 -readonly -safe -init /dev/null -batch -bail -json -cmd '.timeout 5000' 
 - `query_only` refuses every write, to temporary tables too.
 - `-init /dev/null` skips `~/.sqliterc`, which could change the output format, and `.timeout` waits up to five seconds for another process to finish writing.
 
-Safe mode lets two tables through that reach other files, `fsdir` and `zipfile`. dbrs runs no statement that names them, nor one that names what could get around the check (`sha1_query`, `sha3_query`, `query_only`, `writable_schema`) or holds a variable (`$a`, `@a`, `:a`), which would have no value. This goes for a column of that name too: its table still opens, but sorting or filtering by it is refused. A file that holds a virtual table defined with `fsdir` or `zipfile` is not opened, since reading that table can read another file.
+Safe mode lets two tables through that reach other files, `fsdir` and `zipfile`. dbrs runs no statement that names them, nor one that names what could get around the check (`sha1_query`, `sha3_query`, `tables_used`, `bytecode`, `query_only`, `writable_schema`), or make a file elsewhere (`lock_proxy_file`, `temp_store_directory`), or holds a variable (`$a`, `@a`, `:a`), which would have no value. This goes for a column of that name too: its table still opens, but sorting or filtering by it is refused. A table of that name, such as `bytecode`, does not open. A file that holds a virtual table defined with `fsdir` or `zipfile` is not opened, since reading that table can read another file.
 
 An encrypted SQLite file is not opened: the `sqlite3` CLI has no encryption.
 

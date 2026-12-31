@@ -292,8 +292,29 @@ fn nothing_is_written_even_beside_the_file() {
         "PRAGMA 'query_only'(0); CREATE TEMP TABLE extra(a)",
         "SELECT sha3_query('PRAGMA query_only = OFF'); CREATE TEMP TABLE extra(a)",
         "PRAGMA writable_schema = ON",
+        // Preparing a text runs the pragma it holds, however it is put together.
+        "SELECT * FROM tables_used('PRAGMA query' || '_only = OFF'); CREATE TEMP TABLE extra(a)",
+        "SELECT * FROM \"ByteCode\"('PRAGMA query' || '_only = OFF'); CREATE TEMP TABLE extra(a)",
     ] {
         refused(&fixture, sql);
+    }
+}
+
+#[test]
+fn a_pragma_makes_no_file() {
+    let fixture = sqlite_fixture();
+    let folder = fixture.folder().display();
+    let files = || std::fs::read_dir(fixture.folder()).unwrap().count();
+    let before = files();
+    for sql in [
+        format!("PRAGMA lock_proxy_file = '{folder}/planted'; SELECT * FROM products"),
+        format!("PRAGMA main.[Lock_Proxy_File]('{folder}/planted'); SELECT * FROM products"),
+        "PRAGMA lock_proxy_file = ':auto:'; SELECT * FROM products".to_string(),
+        format!("PRAGMA temp_store_directory = '{folder}'; SELECT 1"),
+    ] {
+        let result = fixture.cli().run(&sql, 10);
+        assert_eq!(files(), before, "{sql} made a file");
+        assert!(result.is_err(), "{sql} ran");
     }
 }
 

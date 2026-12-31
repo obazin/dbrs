@@ -7,15 +7,21 @@
 const FILE_SYSTEM_TABLES: [&str; 2] = ["fsdir", "zipfile"];
 
 /// The other names a statement may not hold, with why.
-const REFUSED_NAMES: [(&str, &str); 4] = [
+const REFUSED_NAMES: [(&str, &str); 8] = [
+    ("lock_proxy_file", MAKES_A_FILE),
+    ("temp_store_directory", MAKES_A_FILE),
     ("query_only", KEEPS_READ_ONLY),
     ("writable_schema", KEEPS_READ_ONLY),
     ("sha1_query", RUNS_A_TEXT),
     ("sha3_query", RUNS_A_TEXT),
+    // These only prepare it, which is when SQLite runs a pragma.
+    ("bytecode", RUNS_A_TEXT),
+    ("tables_used", RUNS_A_TEXT),
 ];
 
 const REACHES_FILES: &str = "SQLite's safe mode lets it reach other files";
 const KEEPS_READ_ONLY: &str = "it could lift what keeps the run read-only";
+const MAKES_A_FILE: &str = "it could make a file elsewhere";
 const RUNS_A_TEXT: &str = "it runs SQL that dbrs cannot check";
 
 /// Whether anything but spaces, comments and `;` follows a `;` of `sql`.
