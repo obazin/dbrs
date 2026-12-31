@@ -121,6 +121,30 @@ pub fn duration(elapsed: Duration) -> String {
     }
 }
 
+/// A time in seconds, as a plan measures it: `12 µs`, `1.2 ms`, `1.24 s`.
+pub fn seconds(seconds: f64) -> String {
+    if seconds < 0.001 {
+        format!("{:.0} µs", seconds * 1_000_000.0)
+    } else if seconds < 1.0 {
+        format!("{:.1} ms", seconds * 1_000.0)
+    } else {
+        format!("{seconds:.2} s")
+    }
+}
+
+/// A number for a chart: short, with no more decimals than tell it apart.
+pub fn compact_number(number: f64) -> String {
+    let size = number.abs();
+    if size >= 10_000.0 {
+        let sign = if number < 0.0 { "-" } else { "" };
+        format!("{sign}{}", compact_count(size as u64))
+    } else if number.fract() == 0.0 {
+        format!("{number:.0}")
+    } else {
+        format!("{number:.2}")
+    }
+}
+
 /// The width `text` takes in a terminal.
 pub fn width(text: &str) -> usize {
     UnicodeWidthStr::width(text)
@@ -186,6 +210,9 @@ mod tests {
         assert_eq!(compact_count(1234), "1.2k");
         assert_eq!(compact_count(12_345_678), "12M");
         assert_eq!(compact_count(2_500_000_000), "2.5G");
+        assert_eq!(compact_number(42.0), "42");
+        assert_eq!(compact_number(-0.125), "-0.12");
+        assert_eq!(compact_number(-12_345.6), "-12k");
     }
 
     #[test]
@@ -194,6 +221,9 @@ mod tests {
         assert_eq!(file_size(73_400_320), "70.0 MiB");
         assert_eq!(duration(Duration::from_millis(18)), "18 ms");
         assert_eq!(duration(Duration::from_millis(1240)), "1.24 s");
+        assert_eq!(seconds(0.000012), "12 µs");
+        assert_eq!(seconds(0.0012), "1.2 ms");
+        assert_eq!(seconds(1.24), "1.24 s");
     }
 
     #[test]

@@ -1,10 +1,11 @@
 //! A table of results on screen: its columns and their widths, its rows, the
 //! selected cell, and the window of rows and columns that fits the screen.
 //!
-//! The Data, Summary and SQL views each own one. Widths are measured from the
+//! The Results and Summary tabs each own one. Widths are measured from the
 //! header and the rows, capped so one long text does not push every other
 //! column off screen; the full value is one keystroke away (the row popup).
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use crate::catalog::RelationDetails;
@@ -14,6 +15,8 @@ use crate::query_output::{Cell, ResultSet};
 /// No column is wider than this; a wider value is cut with `…`.
 pub const MAXIMUM_COLUMN_WIDTH: usize = 40;
 const MINIMUM_COLUMN_WIDTH: usize = 4;
+/// The widest a column can be made by hand.
+const WIDEST_CHOSEN_WIDTH: usize = 200;
 /// The gap between two columns.
 pub const COLUMN_SPACING: usize = 1;
 /// Widths are measured on this many rows at most.
@@ -22,12 +25,24 @@ const MEASURED_ROWS: usize = 500;
 #[derive(Debug, Clone, PartialEq)]
 pub struct GridColumn {
     pub name: String,
-    /// The DuckDB type, when the catalog says it (the Data view).
+    /// The DuckDB type, when the catalog says it (a relation's rows).
     pub data_type: Option<String>,
+    /// The width its header and values ask for.
     pub width: usize,
+    /// The width the user gave it instead.
+    pub chosen_width: Option<usize>,
+    pub hidden: bool,
     /// Numbers read right-aligned.
     pub numeric: bool,
     pub primary_key: bool,
+    pub foreign_key: bool,
+}
+
+impl GridColumn {
+    /// The width it has on screen.
+    pub fn shown_width(&self) -> usize {
+        self.chosen_width.unwrap_or(self.width)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -36,6 +51,8 @@ pub struct Grid {
     pub rows: Vec<Vec<Cell>>,
     pub selected_row: usize,
     pub selected_column: usize,
+    /// The rows marked to be copied together.
+    pub marked_rows: BTreeSet<usize>,
     /// The first column on screen.
     pub column_offset: usize,
     /// The first row on screen.
@@ -50,8 +67,11 @@ impl Grid {
                 width: format::width(&name).max(MINIMUM_COLUMN_WIDTH),
                 name,
                 data_type: None,
+                chosen_width: None,
+                hidden: false,
                 numeric: false,
                 primary_key: false,
+                foreign_key: false,
             })
             .collect();
         let mut grid = Grid {
@@ -83,8 +103,13 @@ impl Grid {
                 column.data_type = Some(catalog_column.data_type.clone());
                 column.numeric = format::is_numeric_type(&catalog_column.data_type);
                 column.primary_key = details.is_primary_key(&column.name);
-                // The type line carries `◆ ` before the type on a key column.
-                let marker = if column.primary_key { 2 } else { 0 };
+                column.foreign_key = details.is_foreign_key(&column.name);
+                // The type line carries `◆ ` or `→ ` before a key's type.
+                let marker = if column.primary_key || column.foreign_key {
+                    2
+                } else {
+                    0
+                };
                 let type_width = format::width(&catalog_column.data_type) + marker;
                 column.width = column.width.max(type_width.min(MAXIMUM_COLUMN_WIDTH));
             }
@@ -145,12 +170,25 @@ impl Grid {
         self.selected_row = self.selected_row.saturating_add_signed(delta).min(last);
     }
 
+    /// Moves by `delta` columns among those that show.
     pub fn move_column(&mut self, delta: isize) {
-        if self.columns.is_empty() {
-            return;
+        let shown = self.shown_columns();
+        let position = shown.partition_point(|index| *index < self.selected_column);
+        let last = shown.len().saturating_sub(1);
+        if let Some(index) = shown.get(position.saturating_add_signed(delta).min(last)) {
+            self.selected_column = *index;
         }
-        let last = self.columns.len() - 1;
-        self.selected_column = self.selected_column.saturating_add_signed(delta).min(last);
+    }
+
+    /// The columns that are not hidden, as indexes.
+    pub fn shown_columns(&self) -> Vec<usize> {
+        (0..self.columns.len())
+            .filter(|index| !self.columns[*index].hidden)
+            .collect()
+    }
+
+    pub fn move_to_row(&mut self, row: usize) {
+        self.selected_row = row.min(self.rows.len().saturating_sub(1));
     }
 
     pub fn first_row(&mut self) {
@@ -162,15 +200,110 @@ impl Grid {
     }
 
     pub fn first_column(&mut self) {
-        self.selected_column = 0;
+        self.move_column(isize::MIN / 2);
     }
 
     pub fn last_column(&mut self) {
-        self.selected_column = self.columns.len().saturating_sub(1);
+        self.move_column(isize::MAX / 2);
+    }
+
+    pub fn selected_cell(&self) -> Option<(&GridColumn, &Cell)> {
+        let column = self.columns.get(self.selected_column)?;
+        let cell = self.selected_cells()?.get(self.selected_column)?;
+        Some((column, cell))
+    }
+
+    /// Makes the selected column wider, or narrower when `delta` is negative.
+    pub fn resize_column(&mut self, delta: isize) {
+        if let Some(column) = self.columns.get_mut(self.selected_column) {
+            let width = column.shown_width().saturating_add_signed(delta);
+            column.chosen_width = Some(width.clamp(MINIMUM_COLUMN_WIDTH, WIDEST_CHOSEN_WIDTH));
+        }
+    }
+
+    pub fn reset_widths(&mut self) {
+        for column in &mut self.columns {
+            column.chosen_width = None;
+        }
+    }
+
+    /// Hides the selected column, unless it is the only one left, and selects
+    /// the next.
+    pub fn hide_column(&mut self) -> bool {
+        if self.shown_columns().len() < 2 {
+            return false;
+        }
+        let hidden = self.selected_column;
+        self.columns[hidden].hidden = true;
+        let shown = self.shown_columns();
+        let next = shown.iter().find(|index| **index > hidden);
+        self.selected_column = next.or(shown.last()).copied().unwrap_or(0);
+        true
+    }
+
+    pub fn show_every_column(&mut self) {
+        for column in &mut self.columns {
+            column.hidden = false;
+        }
+    }
+
+    /// Marks the selected row, or takes its mark off.
+    pub fn toggle_mark(&mut self) {
+        if !self.marked_rows.remove(&self.selected_row) && !self.rows.is_empty() {
+            self.marked_rows.insert(self.selected_row);
+        }
+    }
+
+    /// Takes over how `previous`, a grid of the same source, was laid out: the
+    /// selected column, the widths given by hand and the hidden columns.
+    pub fn keep_layout_of(&mut self, previous: &Grid) {
+        for column in &mut self.columns {
+            if let Some(before) = previous.columns.iter().find(|old| old.name == column.name) {
+                column.chosen_width = before.chosen_width;
+                column.hidden = before.hidden;
+            }
+        }
+        if previous.selected_column < self.columns.len() {
+            self.selected_column = previous.selected_column;
+        }
+    }
+
+    /// Selects the nearest cell whose text has `needle` (in lower case), past
+    /// the selected one or, with `include_current`, from it; the search goes
+    /// on at the other end. Says whether there is one.
+    pub fn find(&mut self, needle: &str, forward: bool, include_current: bool) -> bool {
+        let shown = self.shown_columns();
+        let total = self.rows.len() * shown.len();
+        if total == 0 || needle.is_empty() {
+            return false;
+        }
+        let column = shown.partition_point(|index| *index < self.selected_column);
+        let start = self.selected_row * shown.len() + column;
+        let first = usize::from(!include_current);
+        let found = (first..=total)
+            .map(|step| {
+                if forward {
+                    (start + step) % total
+                } else {
+                    (start + total - step) % total
+                }
+            })
+            .map(|cell| (cell / shown.len(), shown[cell % shown.len()]))
+            .find(|(row, column)| {
+                self.rows[*row]
+                    .get(*column)
+                    .is_some_and(|cell| cell_matches(cell, needle))
+            });
+        if let Some((row, column)) = found {
+            self.selected_row = row;
+            self.selected_column = column;
+        }
+        found.is_some()
     }
 
     /// The columns that fit in `available` terminal columns, scrolled so the
-    /// selected one is among them.
+    /// selected one is among them. The hidden ones between them count for
+    /// nothing, and are not to be drawn.
     pub fn visible_columns(&mut self, available: usize) -> Range<usize> {
         if self.columns.is_empty() {
             return 0..0;
@@ -190,12 +323,15 @@ impl Grid {
     fn fitting_end(&self, start: usize, available: usize) -> usize {
         let mut used = 0;
         for (index, column) in self.columns.iter().enumerate().skip(start) {
-            let needed = if index == start {
-                column.width
+            if column.hidden {
+                continue;
+            }
+            let needed = if used == 0 {
+                column.shown_width()
             } else {
-                column.width + COLUMN_SPACING
+                column.shown_width() + COLUMN_SPACING
             };
-            if used + needed > available && index > start {
+            if used + needed > available && used > 0 {
                 return index;
             }
             used += needed;
@@ -217,6 +353,11 @@ impl Grid {
         }
         self.row_offset..(self.row_offset + height).min(self.rows.len())
     }
+}
+
+/// Whether the text of `cell` has `needle`, given in lower case.
+pub fn cell_matches(cell: &Cell, needle: &str) -> bool {
+    !needle.is_empty() && format::cell_line(cell).to_lowercase().contains(needle)
 }
 
 #[cfg(test)]
@@ -345,5 +486,54 @@ mod tests {
         grid.append(vec![vec![number("1234567")]]);
         assert_eq!(grid.rows.len(), 2);
         assert_eq!(grid.columns[0].width, 7);
+    }
+
+    #[test]
+    fn a_hidden_column_is_stepped_over_until_it_is_shown_again() {
+        let mut grid = grid_of_widths(&[10, 10, 10, 10]);
+        grid.selected_column = 1;
+        assert!(grid.hide_column());
+        assert_eq!(grid.selected_column, 2);
+        grid.move_column(-1);
+        assert_eq!(grid.selected_column, 0);
+        assert_eq!(grid.visible_columns(21), 0..3, "the hidden one is free");
+        grid.show_every_column();
+        assert_eq!(grid.visible_columns(21), 0..2);
+        let mut single = grid_of_widths(&[10]);
+        assert!(!single.hide_column(), "the last column stays");
+    }
+
+    #[test]
+    fn a_search_goes_round_the_cells_both_ways() {
+        let text = |text: &str| Cell::Text(text.into());
+        let mut grid = Grid::new(
+            vec!["a".into(), "b".into()],
+            vec![
+                vec![text("Pen"), text("ink")],
+                vec![text("ink"), text("pen")],
+            ],
+        );
+        assert!(grid.find("pen", true, true));
+        assert_eq!((grid.selected_row, grid.selected_column), (0, 0));
+        assert!(grid.find("pen", true, false));
+        assert_eq!((grid.selected_row, grid.selected_column), (1, 1));
+        assert!(grid.find("pen", true, false));
+        assert_eq!((grid.selected_row, grid.selected_column), (0, 0));
+        assert!(grid.find("ink", false, false));
+        assert_eq!((grid.selected_row, grid.selected_column), (1, 0));
+        assert!(!grid.find("paper", true, true));
+    }
+
+    #[test]
+    fn a_new_grid_keeps_the_layout_of_the_one_before() {
+        let mut before = grid_of_widths(&[4, 5, 6]);
+        before.selected_column = 2;
+        before.resize_column(9);
+        before.columns[0].hidden = true;
+        let mut after = grid_of_widths(&[4, 5, 6]);
+        after.keep_layout_of(&before);
+        assert_eq!(after.selected_column, 2);
+        assert_eq!(after.columns[2].shown_width(), 15);
+        assert!(after.columns[0].hidden);
     }
 }
