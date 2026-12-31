@@ -12,6 +12,7 @@ use ddb_rs::catalog::{
 use ddb_rs::duckdb_cli::{DuckdbCli, QueryError};
 use ddb_rs::query_output::Cell;
 use ddb_rs::runner::{Runner, Slot};
+use ddb_rs::sql::browse::{Browse, Condition, Operator};
 use ddb_rs::sql::{self, Sort, SortDirection};
 use support::{duckdb_executable, fixture};
 
@@ -504,4 +505,27 @@ fn dropping_the_runner_kills_its_queries() {
     drop(runner);
     alive.read_to_end(&mut Vec::new()).unwrap();
     assert!(dropped.elapsed() < Duration::from_secs(10), "it lived on");
+}
+
+#[test]
+fn a_filtered_page_and_its_count_agree_on_awkward_values() {
+    let fixture = fixture();
+    let cli = cli(&fixture);
+    let mut browse = Browse::query(
+        "SELECT * FROM (VALUES ('it''s; --', 0.1::FLOAT, 'NaN'::DOUBLE), ('other', 1, 1)) AS t(\"a\"\"b\", real, wide); ",
+    );
+    let everything = cli.run(&browse.statement(), usize::MAX).unwrap();
+    let set = everything.last().unwrap();
+    assert_eq!(set.rows.len(), 2);
+    for (column, value) in set.columns.iter().zip(&set.rows[0]) {
+        browse.conditions.push(Condition::Comparison {
+            column: column.clone(),
+            operator: Operator::Equal,
+            value: value.clone(),
+        });
+    }
+    let filtered = cli.run(&browse.statement(), usize::MAX).unwrap();
+    assert_eq!(filtered.last().unwrap().rows, set.rows[..1]);
+    let counted = cli.run(&browse.count_statement(), usize::MAX).unwrap();
+    assert_eq!(counted.last().unwrap().rows[0][0].as_unsigned(), Some(1));
 }
