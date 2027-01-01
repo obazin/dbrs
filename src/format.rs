@@ -253,6 +253,13 @@ pub fn definition(text: &str) -> String {
         .collect()
 }
 
+/// Whether `text` holds a character that does not show, past its tabs and its
+/// line ends.
+pub fn holds_hidden(text: &str) -> bool {
+    let text = text.replace("\r\n", "\n");
+    seen(&text).any(|(character, hidden)| hidden && !matches!(character, '\n' | '\t'))
+}
+
 /// The longest JSON that is indented, in bytes: a longer one reads as it is
 /// stored.
 const LONGEST_INDENTED: usize = 1 << 20;
@@ -593,6 +600,23 @@ mod tests {
         assert_eq!(name("a→\u{FE0E}b"), "a→·b");
         assert_eq!(name("orders\u{1161}"), "orders·");
         assert_eq!(name("🏴\u{E0067}\u{E007F}"), "🏴··");
+    }
+
+    #[test]
+    fn ordinary_text_holds_nothing_hidden() {
+        for text in [
+            "déjà vu, 10\u{A0}000\u{202F}€",
+            "line\r\nline\tend",
+            "葛\u{E0100}城市",
+            "می\u{200C}خواهم",
+            "ශ්\u{200D}රී ලංකා",
+            "👨\u{200D}👩\u{200D}👧 ❤\u{FE0F}",
+        ] {
+            assert!(!holds_hidden(text), "{text:?}");
+        }
+        assert!(holds_hidden("a\rb"));
+        assert!(holds_hidden("ok\u{E0101}\u{E0155}\u{E0160}"));
+        assert!(holds_hidden("or\u{202E}ders"));
     }
 
     #[test]

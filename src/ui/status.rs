@@ -107,7 +107,7 @@ fn message(application: &Application, width: usize) -> Line<'static> {
     if !pending.is_empty() {
         spans.push(Span::styled(format!("{pending}  "), theme::key()));
     }
-    if application.any_running() {
+    if application.any_running() && !application.has_warning() {
         spans.push(Span::styled(
             spinner(application),
             Style::new().fg(theme::ACCENT),
@@ -116,6 +116,7 @@ fn message(application: &Application, width: usize) -> Line<'static> {
     } else if let Some(status) = &application.status {
         let style = match status.kind {
             StatusKind::Information => theme::muted(),
+            StatusKind::Warning => theme::key(),
             StatusKind::Error => theme::error(),
         };
         let text = format::truncate(&status.text, width);

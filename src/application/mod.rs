@@ -91,6 +91,8 @@ pub struct Settings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusKind {
     Information,
+    /// It was done, and something of it wants a look.
+    Warning,
     Error,
 }
 
@@ -325,8 +327,22 @@ impl Application {
         });
     }
 
+    /// Says how something went, unless a warning is still to be read: the next
+    /// key takes it away.
     fn inform(&mut self, text: impl Into<String>) {
+        if self.has_warning() {
+            return;
+        }
         self.set_status(StatusKind::Information, text);
+    }
+
+    pub fn has_warning(&self) -> bool {
+        let status = self.status.as_ref();
+        status.is_some_and(|status| status.kind == StatusKind::Warning)
+    }
+
+    fn warn(&mut self, text: impl Into<String>) {
+        self.set_status(StatusKind::Warning, text);
     }
 
     fn refuse(&mut self, text: impl Into<String>) {

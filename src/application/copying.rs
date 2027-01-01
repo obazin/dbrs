@@ -28,8 +28,16 @@ impl Application {
             self.refuse(TOO_LARGE);
             return;
         }
+        // Copied as it is stored: pasted in a terminal, what does not show here
+        // can act there.
+        if format::holds_hidden(&text) {
+            self.warn(format!(
+                "copied with hidden characters, mind where you paste: {what}"
+            ));
+        } else {
+            self.inform(format!("copied {what}"));
+        }
         self.clipboard = Some(text);
-        self.inform(format!("copied {what}"));
     }
 
     pub(super) fn copy_cell(&mut self) {

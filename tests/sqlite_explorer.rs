@@ -398,6 +398,34 @@ fn a_very_long_text_opens_to_its_end() {
     assert_shows(&mut application, &["the end", "of 70,001"]);
 }
 
+/// A copy is what is stored, so it says when that is more than shows.
+#[test]
+fn a_copy_that_hides_characters_says_so() {
+    let fixture = empty_sqlite_fixture();
+    fixture.write(
+        "CREATE TABLE notes(id INTEGER PRIMARY KEY, note TEXT); \
+         INSERT INTO notes(note) VALUES ('plain' || char(9, 13, 10) || 'text'), ('ls' || char(27) || '[2K'), \
+         ('pay' || char(8203) || 'pal'), ('a' || char(13) || 'b')",
+    );
+    let mut application = open_relation(&fixture, "notes");
+    press(&mut application, KeyCode::Char('l'));
+    for (copied, hides) in [
+        ("plain\t\r\ntext", false),
+        ("ls\u{1b}[2K", true),
+        ("pay\u{200B}pal", true),
+        ("a\rb", true),
+    ] {
+        press(&mut application, KeyCode::Char('y'));
+        assert_eq!(application.take_clipboard().as_deref(), Some(copied));
+        assert_eq!(
+            status(&application).contains("hidden characters"),
+            hides,
+            "{copied:?}"
+        );
+        press(&mut application, KeyCode::Char('j'));
+    }
+}
+
 /// Characters that are not drawn mark the values, the charts, the summary and
 /// the errors too.
 #[test]
@@ -555,4 +583,26 @@ fn a_hostile_definition_does_not_freeze_the_screen() {
     screen(&mut application);
     let elapsed = started.elapsed();
     assert!(elapsed.as_secs() < 5, "{elapsed:?}");
+}
+
+/// The next rows may load as the copy is made: the warning outlives them.
+#[test]
+fn a_copy_s_warning_stays_until_the_next_key() {
+    let fixture = empty_sqlite_fixture();
+    fixture.write(
+        "CREATE TABLE notes(note TEXT); \
+         INSERT INTO notes SELECT 'pay' || char(8203) || 'pal' FROM generate_series(1, 1000)",
+    );
+    let mut application = open_relation(&fixture, "notes");
+    for _ in 0..190 {
+        press(&mut application, KeyCode::Char('j'));
+    }
+    press(&mut application, KeyCode::Char('y'));
+    assert!(application.any_running(), "the next rows are loading");
+    assert_shows(&mut application, &["copied with hidden characters"]);
+    settle(&mut application);
+    assert_eq!(row_count(&application), 400);
+    assert_shows(&mut application, &["copied with hidden characters"]);
+    press(&mut application, KeyCode::Char('k'));
+    assert!(!screen(&mut application).contains("copied with"));
 }

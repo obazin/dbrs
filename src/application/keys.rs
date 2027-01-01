@@ -75,6 +75,9 @@ impl Pending {
 
 impl Application {
     pub fn handle_key(&mut self, key: KeyEvent) {
+        if self.has_warning() {
+            self.status = None;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('q') => {

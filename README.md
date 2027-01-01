@@ -165,7 +165,7 @@ On a short terminal, Schema and History share the left side: the one without the
 
 `⇥` completes a command and `↑` recalls the last ones.
 
-Copying goes through the terminal (OSC 52), which may have to allow it, and stops at 1 MiB.
+Copying goes through the terminal (OSC 52), which may have to allow it, and stops at 1 MiB. A copy is what is stored; the status line says when it holds characters that do not show, which a terminal could act on when they are pasted.
 
 Wherever the file's names and values show, a mark (`·`) takes the place of a character that does not show; in a name or a definition, another (`␣`) takes that of an unusual space. A name which holds some is then not taken for another. The SQL panel keeps the statement as it runs.
 
