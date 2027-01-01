@@ -44,7 +44,7 @@ duckdb -bail -no-init -json :memory: -f /dev/stdin -cmd "$LOCK" -cmd .safe_mode 
 - Standard input holds one `ATTACH … (READ_ONLY, …)` of the opened file, with the loading of extensions off, and what makes it the only database of the run.
 - `-bail` also stops a run whose file did not open.
 
-A file encrypted with another cipher than DuckDB's default, GCM, is not opened. Encryption needs the `duckdb` CLI 1.4 or later.
+A file encrypted with another cipher than DuckDB's default, GCM, is not opened.
 
 ### SQLite
 
@@ -180,7 +180,7 @@ Wherever the file's names and values show, a mark (`·`) takes the place of a ch
 | `--row-limit <rows>` | 1000 | rows kept of the result of a query you write |
 | `--page-size <rows>` | 200 | rows of a table or view read at a time |
 
-The `duckdb` CLI must be at least as recent as the DuckDB that wrote the file, and `sqlite3` must be 3.53 or later. dbrs checks the version of `sqlite3` before it opens the file, and stops on an older one: before 3.40.1, its safe mode lets a query write files, and up to 3.52 it prints some values in other ways.
+The `duckdb` CLI must be 1.5.3 or later, and at least as recent as the DuckDB that wrote the file: 1.5.0 does not know an option dbrs gives it, and up to 1.5.2 it says that every column takes nulls. `sqlite3` must be 3.53 or later. dbrs checks the version of `sqlite3` before it opens the file, and stops on an older one: before 3.40.1, its safe mode lets a query write files, and up to 3.52 it prints some values in other ways.
 
 ## Building
 
