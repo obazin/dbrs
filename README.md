@@ -77,7 +77,7 @@ Four numbered panels, then a status line (the mode, the file, what is open, how 
 - **3 SQL**: the statement whose rows show. Opening a table writes its `SELECT` here, and sorting or filtering rewrites it, so what you read is always what ran. Edit it with vim's keys and `⏎` to run your own; a filter or a sort then applies on top of your query.
 - **4 Results**, with six tabs:
   - **Results**: the rows, with the filters and sorts above them. A table's rows are read 200 at a time as you scroll; a query of your own stops at `--row-limit` rows.
-  - **Structure**: the columns with their type, nullability, default and comment; the constraints, indexes and triggers; the `CREATE` statement.
+  - **Structure**: the columns with their type, nullability, default and comment; the constraints, indexes and triggers; the `CREATE` statement. What has no room is counted, and `K` opens all of it.
   - **Summary**: the minimum, maximum, distinct values, nulls, average and quartiles of each column (DuckDB's `SUMMARIZE`), run on `⏎` because it reads every row.
   - **Chart**: the loaded rows as bars or as a line.
   - **Explain**: the plan of the SQL panel's statement as a tree. `a` runs the statement and measures each step.
@@ -146,7 +146,7 @@ On a short terminal, Schema and History share the left side: the one without the
 
 | The other tabs | |
 | --- | --- |
-| `⏎` `y` | Structure: the table a foreign key references; copy the `CREATE` statement |
+| `⏎` `K` `y` | Structure: the table a foreign key references; the comments, constraints, indexes, triggers and `CREATE` statement in full; copy the `CREATE` statement |
 | `⏎` `r` | Summary: run, then open a row; run again |
 | `c` `r` | Chart: choose its type and its columns; read the rows again |
 | `⏎` `a` | Explain: the plan, then a step in full; measure |
@@ -166,6 +166,8 @@ On a short terminal, Schema and History share the left side: the one without the
 `⇥` completes a command and `↑` recalls the last ones.
 
 Copying goes through the terminal (OSC 52), which may have to allow it, and stops at 1 MiB.
+
+Wherever the file's names and values show, a mark (`·`) takes the place of a character that does not show; in a name or a definition, another (`␣`) takes that of an unusual space. A name which holds some is then not taken for another. The SQL panel keeps the statement as it runs.
 
 ## Options
 

@@ -6,7 +6,6 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
-use unicode_width::UnicodeWidthChar;
 
 use super::{forms, help, panel};
 use crate::application::{Application, Field, Popup};
@@ -51,27 +50,36 @@ fn render_text(
     title: &str,
     lines: Vec<Line<'static>>,
     width: u16,
-    scroll: &mut u16,
+    scroll: &mut usize,
 ) {
     let screen = frame.area();
-    let length = u16::try_from(lines.len()).unwrap_or(u16::MAX);
-    let height = length.saturating_add(2).min(screen.height * 4 / 5);
+    let length = lines.len();
+    let height = u16::try_from(length)
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(screen.height * 4 / 5);
     let area = centered(screen, width, height);
-    let shown = area.height.saturating_sub(2);
+    let shown = usize::from(area.height.saturating_sub(2));
     *scroll = (*scroll).min(length.saturating_sub(shown));
     frame.render_widget(Clear, area);
-    let mut block = panel(true).title(Span::styled(format!(" {title} "), theme::title(true)));
+    let mut block = panel(true).title(Span::styled(
+        format!(
+            " {} ",
+            format::truncate(title, usize::from(area.width.saturating_sub(4)))
+        ),
+        theme::title(true),
+    ));
     if length > shown {
-        let position = format!(" {}–{} of {length} ", *scroll + 1, *scroll + shown);
+        let count = |count: usize| format::grouped_count(count as u64);
+        let (first, last) = (count(*scroll + 1), count(*scroll + shown));
+        let position = format!(" {first}–{last} of {} ", count(length));
         block = block.title_bottom(Line::styled(position, theme::muted()).right_aligned());
     }
-    frame.render_widget(
-        Paragraph::new(lines).block(block).scroll((*scroll, 0)),
-        area,
-    );
+    let lines: Vec<Line> = lines.into_iter().skip(*scroll).take(shown).collect();
+    frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-fn render_row(frame: &mut Frame, title: &str, fields: &[Field], scroll: &mut u16) {
+fn render_row(frame: &mut Frame, title: &str, fields: &[Field], scroll: &mut usize) {
     let screen = frame.area();
     let width = (screen.width * 4 / 5).min(screen.width.saturating_sub(4));
     let layout = FieldLayout::new(fields, width.saturating_sub(2) as usize);
@@ -94,7 +102,7 @@ impl FieldLayout {
     fn new(fields: &[Field], inner_width: usize) -> FieldLayout {
         let name_width = fields
             .iter()
-            .map(|field| format::width(&field.name))
+            .map(|field| format::width(&format::name(&field.name)))
             .max()
             .unwrap_or(0)
             .min(28);
@@ -131,10 +139,14 @@ impl FieldLayout {
         } else {
             Style::new()
         };
-        field
-            .value
+        let value = if field.definition {
+            format::definition(&field.value)
+        } else {
+            format::readable(&field.value)
+        };
+        value
             .split('\n')
-            .flat_map(|text_line| wrap(text_line, self.value_width))
+            .flat_map(|text_line| format::wrap(text_line, self.value_width, &mut 0))
             .enumerate()
             .map(|(position, value_line)| {
                 let mut spans = if position == 0 {
@@ -153,22 +165,22 @@ impl FieldLayout {
         let name_width = self.name_width;
         let mut spans = vec![Span::styled(
             format!(
-                "  {:<name_width$}  ",
-                format::truncate(&field.name, name_width)
+                "  {}  ",
+                format::pad(
+                    &format::truncate(&format::name(&field.name), name_width),
+                    name_width
+                )
             ),
             theme::bold(),
         )];
         if self.type_width > 0 {
             let type_width = self.type_width;
-            let data_type = field
-                .data_type
-                .as_deref()
-                .unwrap_or_default()
-                .to_lowercase();
+            let data_type = format::name(field.data_type.as_deref().unwrap_or_default());
+            let data_type = data_type.to_lowercase();
             spans.push(Span::styled(
                 format!(
-                    "{:<type_width$}  ",
-                    format::truncate(&data_type, type_width)
+                    "{}  ",
+                    format::pad(&format::truncate(&data_type, type_width), type_width)
                 ),
                 theme::faint(),
             ));
@@ -177,32 +189,24 @@ impl FieldLayout {
     }
 }
 
-/// `text` cut into lines of at most `width` terminal columns.
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    let mut used = 0;
-    for character in text.chars() {
-        let character_width = character.width().unwrap_or(0);
-        if used + character_width > width {
-            lines.push(std::mem::take(&mut line));
-            used = 0;
-        }
-        line.push(character);
-        used += character_width;
-    }
-    lines.push(line);
-    lines
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Wide characters take two columns: nothing of the value goes past the
+    /// edge.
     #[test]
-    fn wrapping_cuts_at_the_width() {
-        assert_eq!(wrap("abcdef", 4), ["abcd", "ef"]);
-        assert_eq!(wrap("", 4), [""]);
-        assert_eq!(wrap("日本語", 4), ["日本", "語"]);
+    fn a_field_with_a_wide_name_keeps_to_its_width() {
+        let field = Field {
+            name: "データベースの列".into(),
+            data_type: Some("種類".into()),
+            value: "0123456789".repeat(8),
+            definition: false,
+            null: false,
+        };
+        let fields = [field];
+        let layout = FieldLayout::new(&fields, 60);
+        let lines = layout.lines(&fields[0]);
+        assert!(lines.iter().all(|line| line.width() <= 60), "{lines:?}");
     }
 }

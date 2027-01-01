@@ -182,7 +182,10 @@ fn header_cell(
         .shown_width()
         .saturating_sub(format::width(sort_mark));
     let mut name_line = Line::from(vec![
-        Span::styled(format::truncate(&column.name, room), name_style),
+        Span::styled(
+            format::truncate(&format::name(&column.name), room),
+            name_style,
+        ),
         Span::styled(
             sort_mark,
             Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
@@ -193,7 +196,7 @@ fn header_cell(
     }
     let mut lines = vec![name_line];
     if typed {
-        let data_type = column.data_type.clone().unwrap_or_default();
+        let data_type = format::name(column.data_type.as_deref().unwrap_or_default());
         let key = match (column.primary_key, column.foreign_key) {
             (true, _) => "◆ ",
             (false, true) => "→ ",

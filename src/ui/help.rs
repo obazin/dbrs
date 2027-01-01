@@ -91,6 +91,7 @@ const HELP: &[HelpSection] = &[
         "The other tabs",
         &[
             ("⏎", "Structure: the table a foreign key references"),
+            ("K", "Structure: the constraints, triggers, … in full"),
             ("y", "Structure: copy the CREATE statement"),
             ("⏎ r", "Summary: run, open a row; run again"),
             ("c r", "Chart: choose its type and columns; read again"),

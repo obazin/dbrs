@@ -64,7 +64,7 @@ impl Grid {
         let columns = column_names
             .into_iter()
             .map(|name| GridColumn {
-                width: format::width(&name).max(MINIMUM_COLUMN_WIDTH),
+                width: format::width(&format::name(&name)).max(MINIMUM_COLUMN_WIDTH),
                 name,
                 data_type: None,
                 chosen_width: None,
@@ -113,7 +113,7 @@ impl Grid {
                 } else {
                     0
                 };
-                let type_width = format::width(&catalog_column.data_type) + marker;
+                let type_width = format::width(&format::name(&catalog_column.data_type)) + marker;
                 column.width = column.width.max(type_width.min(MAXIMUM_COLUMN_WIDTH));
             }
         }
@@ -127,7 +127,9 @@ impl Grid {
             .iter_mut()
             .find(|column| column.name == column_name)
         {
-            column.width = column.width.max(format::width(&column.name) + 2);
+            column.width = column
+                .width
+                .max(format::width(&format::name(&column.name)) + 2);
         }
     }
 
@@ -360,7 +362,9 @@ impl Grid {
 
 /// Whether the text of `cell` has `needle`, given in lower case.
 pub fn cell_matches(cell: &Cell, needle: &str) -> bool {
-    !needle.is_empty() && format::cell_line(cell).to_lowercase().contains(needle)
+    // As it shows, and as it is copied.
+    let holds = |text: String| text.to_lowercase().contains(needle);
+    !needle.is_empty() && (holds(format::cell_line(cell)) || holds(format::cell_copied(cell)))
 }
 
 #[cfg(test)]

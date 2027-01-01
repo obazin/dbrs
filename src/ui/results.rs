@@ -196,7 +196,10 @@ fn chips(browse: &Browse, width: usize) -> Line<'static> {
             SortDirection::Ascending => "↑",
             SortDirection::Descending => "↓",
         };
-        format!("{} {arrow}", format::truncate(&sort.column, WIDEST_CHIP))
+        format!(
+            "{} {arrow}",
+            format::truncate(&format::name(&sort.column), WIDEST_CHIP)
+        )
     });
     let chips: Vec<String> = conditions.chain(sorts).collect();
     let mut line = Line::default();

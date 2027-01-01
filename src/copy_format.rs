@@ -68,7 +68,7 @@ pub fn tab_separated(row: &[Cell]) -> String {
         .iter()
         .map(|cell| match cell {
             Cell::Null => String::new(),
-            cell => format::cell_line(cell),
+            cell => format::cell_copied(cell),
         })
         .collect();
     format!("{}\n", values.join("\t"))
@@ -86,7 +86,7 @@ fn csv(columns: &[&str], rows: &[&[Cell]]) -> String {
                     Cell::Text(text) if text.is_empty() => "\"\"".to_string(),
                     Cell::Text(text) => csv_value(text),
                     Cell::Nested(json) => csv_value(&json_text::compact(json)),
-                    cell => csv_value(&format::cell_line(cell)),
+                    cell => csv_value(&format::cell_copied(cell)),
                 })
                 .collect(),
         ));
@@ -139,7 +139,7 @@ fn json_value(cell: &Cell) -> String {
         Cell::Number(number) if serde_json::from_str::<Number>(number).is_ok() => number.clone(),
         Cell::Number(text) | Cell::Text(text) => json_string(text.clone()),
         Cell::Nested(json) => json.clone(),
-        cell @ Cell::Blob(_) => json_string(format::cell_line(cell)),
+        cell @ Cell::Blob(_) => json_string(format::cell_copied(cell)),
     }
 }
 
@@ -152,7 +152,7 @@ fn json_string(text: String) -> String {
 fn markdown(columns: &[&str], rows: &[&[Cell]]) -> String {
     let line = |values: Vec<String>| format!("| {} |\n", values.join(" | "));
     let value = |text: &str| text.replace('\\', "\\\\").replace('|', "\\|");
-    let name = |name: &&str| value(&format::cell_line(&Cell::Text((*name).to_string())));
+    let name = |name: &&str| value(&format::cell_copied(&Cell::Text((*name).to_string())));
     let rule = |column: usize| {
         let mut cells = rows
             .iter()
@@ -167,7 +167,7 @@ fn markdown(columns: &[&str], rows: &[&[Cell]]) -> String {
     for row in rows {
         let values = row.iter().map(|cell| match cell {
             Cell::Null => String::new(),
-            cell => value(&format::cell_line(cell)),
+            cell => value(&format::cell_copied(cell)),
         });
         text.push_str(&line(values.collect()));
     }

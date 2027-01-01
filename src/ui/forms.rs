@@ -93,7 +93,12 @@ fn render_condition_form(frame: &mut Frame, builder: &FilterBuilder, form: &Cond
     let operator = builder.operator_of(form);
     let selected = |one: FormField| form.field == one;
     let mut lines = vec![
-        field("column", column, selected(FormField::Column), true),
+        field(
+            "column",
+            &format::name(column),
+            selected(FormField::Column),
+            true,
+        ),
         field(
             "operator",
             operator.sql(),
@@ -114,18 +119,23 @@ fn render_condition_form(frame: &mut Frame, builder: &FilterBuilder, form: &Cond
 }
 
 pub fn render_chart_form(frame: &mut Frame, form: &ChartForm) {
-    let name = |index: usize| form.columns.get(index).map_or("", String::as_str);
+    let name = |index: usize| {
+        form.columns
+            .get(index)
+            .map(|name| format::name(name))
+            .unwrap_or_default()
+    };
     let lines = vec![
         field("type", form.chart.kind.label(), form.field == 0, true),
         field(
             "labels",
-            name(form.chart.label_column),
+            &name(form.chart.label_column),
             form.field == 1,
             true,
         ),
         field(
             "values",
-            name(form.chart.value_column),
+            &name(form.chart.value_column),
             form.field == 2,
             true,
         ),
@@ -147,7 +157,10 @@ pub fn render_references(frame: &mut Frame, list: &ReferenceList) {
             Line::from(vec![
                 Span::styled(entry.foreign_key.relation.display(), theme::bold()),
                 Span::styled(
-                    format!("  {}  ", entry.foreign_key.columns.join(", ")),
+                    format!(
+                        "  {}  ",
+                        format::name(&entry.foreign_key.columns.join(", "))
+                    ),
                     theme::muted(),
                 ),
                 Span::styled(rows, Style::new().fg(theme::NUMBER)),

@@ -6,7 +6,7 @@ mod support;
 use dbrs::application::{Focus, Loadable, Popup, Tab};
 use ratatui::crossterm::event::KeyCode;
 use support::explorer::*;
-use support::sqlite_fixture;
+use support::{empty_sqlite_fixture, sqlite_fixture};
 
 fn cell(application: &dbrs::application::Application, row: usize, column: usize) -> String {
     let grid = application.results.grid.as_ref().unwrap();
@@ -302,4 +302,257 @@ fn written_sql_runs_and_what_writes_is_refused() {
     assert_shows(&mut application, &["attempt to write a readonly database"]);
     assert!(before == std::fs::read(fixture.path()).unwrap());
     application.focus = Focus::Results;
+}
+
+// ── What a file could hide ──────────────────────────────────────────────
+
+/// Names that differ by what is not drawn are told apart wherever they show.
+#[test]
+fn names_that_look_alike_are_told_apart() {
+    let fixture = empty_sqlite_fixture();
+    fixture.write(
+        "CREATE TABLE orders(id INTEGER PRIMARY KEY); \
+         CREATE TABLE \"orders\u{200B}\"(\"id\u{2060}\" INTEGER PRIMARY KEY, \"at \" REFERENCES orders); \
+         INSERT INTO \"orders\u{200B}\" VALUES (7, NULL)",
+    );
+    for typed in ["orders\u{200B}", "orders·"] {
+        let mut application = open(&fixture, 200);
+        press(&mut application, KeyCode::Char('/'));
+        type_text(&mut application, typed);
+        press(&mut application, KeyCode::Enter);
+        settle(&mut application);
+        assert_eq!(current(&application), "main.orders·", "{typed:?}");
+    }
+    let mut application = open(&fixture, 200);
+    press(&mut application, KeyCode::Char('/'));
+    type_text(&mut application, "orders\u{200B}");
+    press(&mut application, KeyCode::Enter);
+    settle(&mut application);
+    assert_shows(
+        &mut application,
+        &["▦ orders·", "main.orders·", "id·", "at␣"],
+    );
+    application.set_tab(Tab::Structure);
+    settle(&mut application);
+    assert_shows(&mut application, &["id·", "at␣", "\"orders·\"("]);
+    application.set_tab(Tab::Relations);
+    settle(&mut application);
+    assert_shows(&mut application, &["main.orders·", "at␣ → id"]);
+}
+
+fn crowded_fixture() -> support::Fixture {
+    let fixture = empty_sqlite_fixture();
+    let checks: String = (0..60)
+        .map(|index| format!("c{index} INTEGER CHECK (c{index} <> {index}),\n"))
+        .collect();
+    let triggers: String = (0..30)
+        .map(|index| {
+            format!(
+                "CREATE TRIGGER watch{index} AFTER INSERT ON crowded BEGIN SELECT 'fired {index}'; END;"
+            )
+        })
+        .collect();
+    fixture.write(&format!(
+        "CREATE TABLE crowded(id INTEGER PRIMARY KEY,\n{checks}last TEXT DEFAULT 'the very end'); {triggers}"
+    ));
+    fixture
+}
+
+/// What has no room says so, and `K` opens all of it.
+#[test]
+fn a_crowded_structure_says_what_it_leaves_out() {
+    let fixture = crowded_fixture();
+    let mut application = open_relation(&fixture, "crowded");
+    application.set_tab(Tab::Structure);
+    settle(&mut application);
+    let before = screen(&mut application);
+    assert!(
+        !before.contains("watch29"),
+        "there is room for all: {before}"
+    );
+    assert_shows(&mut application, &["more: K", "more lines: K"]);
+    press(&mut application, KeyCode::Char('K'));
+    assert_shows(&mut application, &["PRIMARY KEY(id)", "watch0"]);
+    let mut seen = String::new();
+    for _ in 0..20 {
+        seen.push_str(&screen(&mut application));
+        control(&mut application, 'd');
+    }
+    press(&mut application, KeyCode::Char('G'));
+    seen.push_str(&screen(&mut application));
+    for index in 0..30 {
+        assert!(seen.contains(&format!("fired {index}'")), "trigger {index}");
+    }
+    assert!(seen.contains("the very end"));
+}
+
+/// A text of more lines than a `u16` counts is read to its end.
+#[test]
+fn a_very_long_text_opens_to_its_end() {
+    let fixture = empty_sqlite_fixture();
+    fixture.write("CREATE TABLE pages(note TEXT); INSERT INTO pages VALUES (replace(printf('%070000d', 0), '0', char(10)) || 'the end')");
+    let mut application = open_relation(&fixture, "pages");
+    press(&mut application, KeyCode::Char('K'));
+    screen(&mut application);
+    press(&mut application, KeyCode::Char('G'));
+    assert_shows(&mut application, &["the end", "of 70,001"]);
+}
+
+/// Characters that are not drawn mark the values, the charts, the summary and
+/// the errors too.
+#[test]
+fn nothing_hidden_goes_unmarked_past_the_names() {
+    let fixture = empty_sqlite_fixture();
+    fixture.write(
+        "CREATE TABLE notes(\"na\u{200B}me\" TEXT, \"va\u{200B}lue\" INTEGER); \
+         INSERT INTO notes VALUES ('pay\u{200B}pal', 3)",
+    );
+    let mut application = open_relation(&fixture, "notes");
+    assert_shows(&mut application, &["pay·pal"]);
+    application.set_tab(Tab::Chart);
+    settle(&mut application);
+    assert_shows(&mut application, &["va·lue by na·me"]);
+    application.set_tab(Tab::Summary);
+    press(&mut application, KeyCode::Enter);
+    settle(&mut application);
+    assert_shows(&mut application, &["na·me", "va·lue"]);
+    application.set_tab(Tab::Results);
+    run_sql(&mut application, "SELECT * FROM \"no\u{200B}pe\"");
+    assert!(
+        status(&application).contains("no·pe"),
+        "{}",
+        status(&application)
+    );
+}
+
+/// What was copied from a value is found again, and so is what shows of it.
+#[test]
+fn a_search_finds_a_value_as_stored_or_as_shown() {
+    let fixture = empty_sqlite_fixture();
+    fixture.write(
+        "CREATE TABLE notes(id INTEGER PRIMARY KEY, note TEXT); \
+         INSERT INTO notes(note) VALUES ('first'), ('pay\u{200B}pal')",
+    );
+    for typed in ["pay\u{200B}pal", "pay·pal"] {
+        let mut application = open_relation(&fixture, "notes");
+        press(&mut application, KeyCode::Char('/'));
+        type_text(&mut application, typed);
+        press(&mut application, KeyCode::Enter);
+        let grid = application.results.grid.as_ref().unwrap();
+        assert_eq!(grid.selected_row, 1, "{typed:?}");
+    }
+}
+
+/// Two columns told apart by a space are so in what names them.
+#[test]
+fn a_structure_marks_unusual_spaces_and_keeps_the_others() {
+    let fixture = empty_sqlite_fixture();
+    fixture.write(
+        "CREATE TABLE lines(\"order\u{A0}id\" INTEGER, \"order id\" TEXT, note TEXT DEFAULT 'a  b', \
+         UNIQUE(\"order\u{A0}id\"))",
+    );
+    let mut application = open_relation(&fixture, "lines");
+    application.set_tab(Tab::Structure);
+    settle(&mut application);
+    let expected = ["UNIQUE(order␣id)", "\"order␣id\" INTEGER", "  'a  b'  "];
+    assert_shows(&mut application, &expected);
+    press(&mut application, KeyCode::Char('K'));
+    assert_shows(
+        &mut application,
+        &["UNIQUE(order␣id)", "\"order␣id\" INTEGER"],
+    );
+}
+
+/// What starts with `start` on the first line of `screen` that has it.
+fn word<'screen>(screen: &'screen str, start: &str) -> &'screen str {
+    let from = screen
+        .find(start)
+        .map_or("", |position| &screen[position..]);
+    let end = from.find([' ', '│', '\n']).unwrap_or(from.len());
+    &from[..end]
+}
+
+/// At any width, a text of the columns is whole or ends with `…`, and what has
+/// no room is counted.
+#[test]
+fn a_narrow_structure_cuts_nothing_without_a_sign() {
+    let fixture = empty_sqlite_fixture();
+    let (name, number) = (
+        "name_of_a_column_that_is_rather_long",
+        "1234567890123456789",
+    );
+    let columns: String = (1..60).map(|index| format!(", c{index} INTEGER")).collect();
+    let indexes: String = (1..10)
+        .map(|index| format!("CREATE INDEX index{index} ON wide(c{index});"))
+        .collect();
+    fixture.write(&format!(
+        "CREATE TABLE wide({name} UNSIGNED_BIG_INTEGER DEFAULT {number}{columns}); {indexes}"
+    ));
+    let mut application = open_relation(&fixture, "wide");
+    application.set_tab(Tab::Structure);
+    settle(&mut application);
+    for width in 60..=150 {
+        for height in [16, 24, 40] {
+            let screen = screen_of(&mut application, width, height);
+            let (columns, _) = screen.split_once(" definition ").expect("a definition");
+            assert!(columns.contains(" nam"), "{width}x{height}:\n{screen}");
+            for (start, whole) in [
+                ("name_", name),
+                ("unsi", "unsigned_big_integer"),
+                ("1234", number),
+            ] {
+                let shown = word(columns, start);
+                assert!(
+                    shown == whole || shown.ends_with('…') || shown.is_empty(),
+                    "{width}x{height}: {shown}\n{screen}"
+                );
+            }
+            assert!(
+                screen.contains("of 60 columns"),
+                "{width}x{height}:\n{screen}"
+            );
+            assert!(
+                screen.contains("more: K") || screen.contains("index9"),
+                "{width}x{height}:\n{screen}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_long_title_says_that_it_is_cut() {
+    let fixture = empty_sqlite_fixture();
+    let name = format!("{}_staging", "a".repeat(70));
+    fixture.write(&format!("CREATE TABLE {name}(id INTEGER PRIMARY KEY)"));
+    let mut application = open_relation(&fixture, &name);
+    let titled = |application: &mut dbrs::application::Application, title: &str| {
+        let screen = screen_of(application, 80, 24);
+        let line = screen
+            .lines()
+            .find(|line| line.contains(title))
+            .unwrap_or_default();
+        assert!(line.contains('…'), "{title}:\n{screen}");
+    };
+    titled(&mut application, "3 SQL");
+    application.set_tab(Tab::Relations);
+    settle(&mut application);
+    titled(&mut application, "no foreign keys");
+    application.set_tab(Tab::Structure);
+    press(&mut application, KeyCode::Char('K'));
+    titled(&mut application, "Structure · main.");
+}
+
+/// A definition of characters without width is drawn about as fast as any.
+#[test]
+fn a_hostile_definition_does_not_freeze_the_screen() {
+    let fixture = empty_sqlite_fixture();
+    let comment = "\u{301}".repeat(60_000);
+    fixture.write(&format!("CREATE TABLE slow(a INTEGER /*{comment}*/)"));
+    let mut application = open_relation(&fixture, "slow");
+    application.set_tab(Tab::Structure);
+    settle(&mut application);
+    let started = std::time::Instant::now();
+    screen(&mut application);
+    let elapsed = started.elapsed();
+    assert!(elapsed.as_secs() < 5, "{elapsed:?}");
 }

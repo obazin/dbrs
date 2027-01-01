@@ -137,11 +137,16 @@ impl Condition {
                 value,
             } if operator.takes_value() => {
                 let value = Cell::Text(literal(value));
-                format!("{column} {} {}", operator.sql(), format::cell_line(&value))
+                format!(
+                    "{} {} {}",
+                    format::name(column),
+                    operator.sql(),
+                    format::cell_line(&value)
+                )
             }
             Condition::Comparison {
                 column, operator, ..
-            } => format!("{column} {}", operator.sql()),
+            } => format!("{} {}", format::name(column), operator.sql()),
             Condition::Written(text) => format::cell_line(&Cell::Text(text.clone())),
         }
     }

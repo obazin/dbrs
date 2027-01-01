@@ -18,6 +18,8 @@ pub struct Field {
     pub name: String,
     pub data_type: Option<String>,
     pub value: String,
+    /// The value is SQL the file keeps, whose names may hold unusual spaces.
+    pub definition: bool,
     pub null: bool,
 }
 
@@ -27,6 +29,7 @@ impl Field {
             name: column.name.clone(),
             data_type: column.data_type.clone(),
             value: format::cell_indented(cell),
+            definition: false,
             null: *cell == Cell::Null,
         }
     }
@@ -75,13 +78,13 @@ impl ChartForm {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Popup {
     Help {
-        scroll: u16,
+        scroll: usize,
     },
     /// One row, every column in full, or one value.
     Row {
         title: String,
         fields: Vec<Field>,
-        scroll: u16,
+        scroll: usize,
     },
     Filters(FilterBuilder),
     References(ReferenceList),
@@ -89,6 +92,52 @@ pub enum Popup {
 }
 
 impl Application {
+    /// Opens all that the Structure tab says of the relation past its columns,
+    /// each part in full.
+    pub(super) fn open_structure(&mut self) {
+        let (Some(relation), Some(details)) = (self.current_relation(), self.details.ready())
+        else {
+            return;
+        };
+        let field = |name: &str, kind: &str, value: Option<&str>| Field {
+            name: name.to_string(),
+            data_type: Some(kind.to_string()),
+            value: value.unwrap_or_default().to_string(),
+            definition: !matches!((name, kind), ("comment", "") | (_, "comment")),
+            null: false,
+        };
+        let mut fields = Vec::new();
+        if let Some(comment) = &relation.comment {
+            fields.push(field("comment", "", Some(comment)));
+        }
+        for column in &details.columns {
+            if let Some(comment) = &column.comment {
+                fields.push(field(&column.name, "comment", Some(comment)));
+            }
+        }
+        for constraint in &details.constraints {
+            let kind = constraint.kind.to_lowercase();
+            fields.push(field(&kind, "constraint", Some(&constraint.text)));
+        }
+        for index in &details.indexes {
+            let definition = index.definition.as_deref();
+            fields.push(field(&index.name, index.kind(), definition));
+        }
+        for trigger in &details.triggers {
+            fields.push(field(
+                &trigger.name,
+                "trigger",
+                trigger.definition.as_deref(),
+            ));
+        }
+        fields.push(field("definition", "", relation.definition.as_deref()));
+        self.popup = Some(Popup::Row {
+            title: format!("Structure · {}", relation.name.display()),
+            fields,
+            scroll: 0,
+        });
+    }
+
     pub(super) fn close_popup(&mut self) {
         self.runner.cancel(Slot::References);
         self.popup = None;

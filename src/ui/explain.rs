@@ -133,11 +133,14 @@ impl Widths {
 fn step_line(step: &Step, widths: &Widths, slowest: bool, total: f64) -> Line<'static> {
     // Past half of the room, deeper steps are no further to the right.
     let indent = (step.depth * 2).min(widths.label / 2);
-    let name = format::truncate(&step.name, widths.label.saturating_sub(indent + 1));
+    let name = format::truncate(
+        &format::name(&step.name),
+        widths.label.saturating_sub(indent + 1),
+    );
     let room = widths
         .label
         .saturating_sub(indent + 1 + format::width(&name) + 2 + 1);
-    let summary = format::truncate(&step.summary(), room);
+    let summary = format::truncate(&format::name(&step.summary()), room);
     let used = indent + 1 + format::width(&name) + 2 + format::width(&summary);
     let name_style = if slowest {
         theme::error().add_modifier(Modifier::BOLD)

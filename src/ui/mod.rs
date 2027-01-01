@@ -138,7 +138,7 @@ pub(crate) fn render_error(frame: &mut Frame, area: Rect, engine: &dyn Engine, m
         Line::default(),
     ];
     lines.extend(
-        message
+        format::readable(message)
             .lines()
             .map(|line| Line::styled(line.to_string(), theme::error())),
     );

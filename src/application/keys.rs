@@ -342,6 +342,7 @@ impl Application {
     fn handle_structure_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Enter => self.open_referenced_by_column(),
+            KeyCode::Char('K') => self.open_structure(),
             KeyCode::Char('y') => {
                 let definition = self
                     .current_relation()

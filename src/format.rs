@@ -8,8 +8,24 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::core::query_output::Cell;
 use crate::json_text;
 
-/// A cell on one line: newlines and tabs become visible marks.
+/// A cell on one line, to show: a mark takes the place of a newline, a tab and
+/// whatever does not show.
 pub fn cell_line(cell: &Cell) -> String {
+    match cell {
+        Cell::Text(text) => marked(text),
+        Cell::Nested(json) => marked(&json_text::compact(json)),
+        other => cell_copied(other),
+    }
+}
+
+/// A cell on one line, to copy: only what would break the line, or steer a
+/// terminal, is marked.
+pub fn cell_copied(cell: &Cell) -> String {
+    let marked = |text: &str| {
+        text.chars()
+            .map(|character| mark_of(character, character.is_control()))
+            .collect()
+    };
     match cell {
         Cell::Null => "NULL".to_string(),
         Cell::Boolean(boolean) => boolean.to_string(),
@@ -25,30 +41,214 @@ pub fn cell_line(cell: &Cell) -> String {
     }
 }
 
-/// `text` on one line, a mark in place of each character that is not drawn.
+/// `character` on one line, or the mark that stands for it.
+fn mark_of(character: char, hidden: bool) -> char {
+    match character {
+        '\n' => '↵',
+        '\t' => '→',
+        '\r' => '␍',
+        _ if hidden => '·',
+        other => other,
+    }
+}
+
+/// `text` on one line, a mark in place of each character that does not show.
 fn marked(text: &str) -> String {
-    text.chars()
-        .map(|character| match character {
-            '\n' => '↵',
-            '\t' => '→',
-            '\r' => '␍',
-            other if other.is_control() => '·',
-            other => other,
+    seen(text)
+        .map(|(character, hidden)| mark_of(character, hidden))
+        .collect()
+}
+
+/// Whether nothing is drawn for `character`, or it changes how the characters
+/// around it read: a control character, one without width, a blank that is no
+/// space, or one that turns the reading order around.
+fn is_hidden(character: char) -> bool {
+    character.is_control()
+        || matches!(character,
+            '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+            | '\u{1161}'..='\u{11FF}' | '\u{D7B0}'..='\u{D7FF}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
+            | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}' | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// The letters after which Arabic letters do not join, and the signs that are
+/// no letters.
+fn ends_arabic_join(character: char) -> bool {
+    matches!(character,
+        '\u{600}'..='\u{61F}' | '\u{621}'..='\u{625}' | '\u{627}' | '\u{629}' | '\u{62F}'..='\u{632}'
+        | '\u{648}' | '\u{660}'..='\u{66D}' | '\u{671}'..='\u{677}' | '\u{688}'..='\u{699}'
+        | '\u{6C0}' | '\u{6C3}'..='\u{6CB}' | '\u{6CD}' | '\u{6CF}' | '\u{6D2}'..='\u{6D5}'
+        | '\u{6DD}' | '\u{6DE}' | '\u{6E9}' | '\u{6EE}'..='\u{6F9}')
+}
+
+fn is_arabic(character: char) -> bool {
+    matches!(character, '\u{600}'..='\u{6FF}')
+}
+
+/// The sign that takes the vowel off a letter of India or Sri Lanka, which
+/// then joins the next.
+fn is_virama(character: char) -> bool {
+    matches!(
+        character,
+        '\u{94D}'
+            | '\u{9CD}'
+            | '\u{A4D}'
+            | '\u{ACD}'
+            | '\u{B4D}'
+            | '\u{BCD}'
+            | '\u{C4D}'
+            | '\u{CCD}'
+            | '\u{D4D}'
+            | '\u{DCA}'
+    )
+}
+
+/// A symbol that a selector makes an emoji, or back a character of a text.
+fn is_symbol(character: char) -> bool {
+    matches!(character,
+        '©' | '®' | '‼' | '⁉' | '™' | 'ℹ' | '↔'..='↙' | '↩' | '↪' | '⌚' | '⌛' | '⌨' | '⏏'
+        | '⏩'..='⏳' | '⏸'..='⏺' | 'Ⓜ' | '▪' | '▫' | '▶' | '◀' | '◻'..='◾' | '\u{2600}'..='\u{27BF}'
+        | '⤴' | '⤵' | '⬅'..='⬇' | '⬛' | '⬜' | '⭐' | '⭕' | '〰' | '〽' | '㊗' | '㊙'
+        | '\u{1F000}'..='\u{1FAFF}')
+}
+
+fn is_hangul(character: char) -> bool {
+    matches!(character,
+        '\u{1100}'..='\u{115E}' | '\u{1161}'..='\u{11FF}' | '\u{A960}'..='\u{A97C}'
+        | '\u{AC00}'..='\u{D7FB}')
+}
+
+fn is_ideograph(character: char) -> bool {
+    matches!(character,
+        '々' | '\u{3400}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFD}')
+}
+
+/// Whether `character`, which is not drawn by itself, changes how its
+/// neighbours are: it joins emoji or letters, or makes an emoji of a symbol.
+/// `previous` leaves out the vowel marks of Arabic.
+fn shapes_neighbours(previous: char, character: char, next: Option<char>) -> bool {
+    let arabic_joins = is_arabic(previous) && !ends_arabic_join(previous);
+    match character {
+        EMOJI_SELECTOR | TEXT_SELECTOR => is_symbol(previous) || next == Some('\u{20E3}'),
+        // Typed after a letter that would not join as well, out of habit.
+        '\u{200C}' => {
+            matches!(previous, '\u{900}'..='\u{DFF}')
+                || (is_arabic(previous) && previous.is_alphabetic())
+        }
+        '\u{200D}' => {
+            is_virama(previous)
+                || next.is_some_and(is_virama)
+                || (arabic_joins && !next.is_some_and(|next| is_arabic(next) && next != '\u{6D4}'))
+                || (next.is_some_and(is_symbol)
+                    && (is_symbol(previous) || previous == EMOJI_SELECTOR))
+        }
+        '\u{180B}'..='\u{180F}' => matches!(previous, '\u{1820}'..='\u{18AA}'),
+        '\u{1161}'..='\u{11FF}' | '\u{D7B0}'..='\u{D7FF}' => is_hangul(previous),
+        // Chooses between two drawings of an ideograph.
+        '\u{E0100}'..='\u{E01EF}' => is_ideograph(previous),
+        _ => false,
+    }
+}
+
+/// The flags written with letters that do not show after a black one: England,
+/// Scotland and Wales.
+const FLAGS: [&str; 3] = [
+    "\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+    "\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
+    "\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}",
+];
+
+/// The characters of `text`, each with whether it is there without showing.
+fn seen(text: &str) -> impl Iterator<Item = (char, bool)> {
+    let mut rest = text.chars();
+    let mut previous = ' ';
+    let mut of_flag = 0;
+    std::iter::from_fn(move || {
+        let character = rest.next()?;
+        if of_flag > 0 {
+            of_flag -= 1;
+            return Some((character, false));
+        }
+        if character == '🏴' {
+            let flag = FLAGS.iter().find(|flag| rest.as_str().starts_with(**flag));
+            of_flag = flag.map_or(0, |flag| flag.chars().count());
+        }
+        let hidden =
+            is_hidden(character) && !shapes_neighbours(previous, character, rest.clone().next());
+        if !matches!(character, '\u{64B}'..='\u{65F}' | '\u{670}') {
+            previous = character;
+        }
+        Some((character, hidden))
+    })
+}
+
+/// A name of the file, with a mark for each character that does not show, so
+/// that one which holds some is not taken for another: `·`, or `␣` for a space
+/// at either end or one that is not the usual space.
+pub fn name(text: &str) -> String {
+    let start = text.len() - text.trim_start_matches(' ').len();
+    let end = text.trim_end_matches(' ').len();
+    let mut offset = 0;
+    seen(text)
+        .map(|(character, hidden)| {
+            let position = offset;
+            offset += character.len_utf8();
+            match character {
+                _ if hidden => '·',
+                ' ' if position < start || position >= end => '␣',
+                ' ' => ' ',
+                other => mark_of_space(other),
+            }
         })
         .collect()
 }
 
-/// `text` to print outside the interface, such as an error that quotes a file:
-/// its lines stay, and a mark takes the place of a character that would steer
-/// the terminal or turn the reading order around.
+/// The mark of a blank that is not the usual space, or `character`.
+fn mark_of_space(character: char) -> char {
+    if character == '\u{2800}' || character.is_whitespace() {
+        '␣'
+    } else {
+        character
+    }
+}
+
+/// `text` followed by the spaces that bring it to `width` columns.
+pub fn pad(text: &str, width: usize) -> String {
+    let missing = width.saturating_sub(self::width(text));
+    format!("{text}{}", " ".repeat(missing))
+}
+
+/// `text` to print outside the interface, such as an error that quotes a file,
+/// or to read in full: its lines stay, and a mark takes the place of a
+/// character that does not show, would steer the terminal or would turn the
+/// reading order around.
 pub fn printable(text: &str) -> String {
-    text.chars()
+    seen(text)
+        .map(|(character, hidden)| {
+            if hidden && character != '\n' {
+                '·'
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+/// A text of several lines to read in full: as [`printable`], with its tabs as
+/// spaces and the line ends of Windows as any other.
+pub fn readable(text: &str) -> String {
+    printable(&text.replace("\r\n", "\n").replace('\t', "    "))
+}
+
+/// SQL of the file to read in full: as [`readable`], its unusual spaces marked
+/// as those of a name.
+pub fn definition(text: &str) -> String {
+    readable(text)
+        .chars()
         .map(|character| match character {
-            '\n' => '\n',
-            '\u{061C}' | '\u{200E}' | '\u{200F}' => '·',
-            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => '·',
-            other if other.is_control() => '·',
-            other => other,
+            ' ' | '\n' => character,
+            other => mark_of_space(other),
         })
         .collect()
 }
@@ -182,6 +382,41 @@ pub fn width(text: &str) -> usize {
 /// The variation selector that shows the character before it as an emoji.
 const EMOJI_SELECTOR: char = '\u{FE0F}';
 
+/// The one that shows it as a character of a text.
+const TEXT_SELECTOR: char = '\u{FE0E}';
+
+/// The columns `character` adds to a text.
+fn character_width(character: char) -> usize {
+    match character {
+        // Makes an emoji, two columns wide, of a character of one.
+        EMOJI_SELECTOR => 1,
+        // One that is not drawn measures as a column inside a text.
+        _ => character.width().unwrap_or(1),
+    }
+}
+
+/// The parts of `text` that lines of at most `width` columns hold, the first
+/// of which already has `used` ones taken; `used` is then what the last takes.
+/// An emoji keeps its selector.
+pub fn wrap(text: &str, width: usize, used: &mut usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        let character_width = character_width(character);
+        let selector = characters.peek() == Some(&EMOJI_SELECTOR);
+        let needed = character_width + usize::from(selector);
+        if *used > 0 && *used + needed > width && character != EMOJI_SELECTOR {
+            lines.push(std::mem::take(&mut line));
+            *used = 0;
+        }
+        line.push(character);
+        *used += character_width;
+    }
+    lines.push(line);
+    lines
+}
+
 /// `text` cut to `limit` columns, with `…` where it was cut.
 pub fn truncate(text: &str, limit: usize) -> String {
     if width(text) <= limit {
@@ -193,12 +428,7 @@ pub fn truncate(text: &str, limit: usize) -> String {
     let mut cut = String::new();
     let mut used = 0;
     for character in text.chars() {
-        let character_width = match character {
-            // Makes an emoji, two columns wide, of a character of one.
-            EMOJI_SELECTOR => 1,
-            // One that is not drawn measures as a column inside a text.
-            _ => character.width().unwrap_or(1),
-        };
+        let character_width = character_width(character);
         if used + character_width > limit - 1 {
             break;
         }
@@ -303,5 +533,70 @@ mod tests {
                 assert!(width(&cut) <= limit, "{part:?} to {limit}: {}", width(&cut));
             }
         }
+    }
+
+    #[test]
+    fn wrapping_cuts_at_the_width() {
+        assert_eq!(wrap("abcdef", 4, &mut 0), ["abcd", "ef"]);
+        assert_eq!(wrap("abcdef", 4, &mut 3), ["a", "bcde", "f"]);
+        assert_eq!(wrap("abcdef", 4, &mut 4), ["", "abcd", "ef"]);
+        assert_eq!(wrap("", 4, &mut 0), [""]);
+        assert_eq!(wrap("日本語", 4, &mut 0), ["日本", "語"]);
+        assert_eq!(wrap("ab❤\u{FE0F}c", 3, &mut 0), ["ab", "❤\u{FE0F}c"]);
+        assert_eq!(wrap("日本", 1, &mut 0), ["日", "本"]);
+    }
+
+    #[test]
+    fn a_name_shows_what_would_not_be_seen_in_it() {
+        assert_eq!(name("order items"), "order items");
+        assert_eq!(name("orders\u{200B}"), "orders·");
+        assert_eq!(name("or\u{202E}ders\u{2066}"), "or·ders·");
+        assert_eq!(name("orders\n\u{3164}\u{E0041}"), "orders···");
+        assert_eq!(name(" orders "), "␣orders␣");
+        assert_eq!(name("order\u{A0}items\u{3000}"), "order␣items␣");
+        assert_eq!(name("orders\u{FE0F}"), "orders·");
+        assert_eq!(name(""), "");
+    }
+
+    /// The characters that join letters or emoji change how they are drawn.
+    #[test]
+    fn a_name_keeps_the_joiners_its_script_needs() {
+        for text in [
+            "e\u{301}te\u{301}",
+            "👩\u{200D}👩\u{200D}👧",
+            "👩🏽\u{200D}💻",
+            "❤\u{FE0F}\u{200D}🔥",
+            "1\u{FE0F}\u{20E3}",
+            "می\u{200C}خواهم",
+            "کار\u{200C}ها",
+            "صفحه\u{200C}۱۲",
+            "র\u{200C}্যাব",
+            "葛\u{E0100}城市",
+            "क्\u{200D}ष",
+            "क्\u{200D}",
+            "ه\u{200D}.ش",
+            "ශ්\u{200D}රී",
+            "র\u{200D}্য",
+            "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+            "\u{1112}\u{1161}\u{11AB}",
+            "ᠮᠣᠩᠭᠣᠯ\u{180E}ᠠ",
+        ] {
+            assert_eq!(name(text), text);
+        }
+        assert_eq!(name("a\u{200D}b"), "a·b");
+        assert_eq!(name("👩\u{200D}"), "👩·");
+        // Joiners between letters that would join, or not, all the same.
+        assert_eq!(name("کار\u{200C}\u{200C}ها"), "کار\u{200C}·ها");
+        assert_eq!(name("葛\u{E0100}\u{E0101}"), "葛\u{E0100}·");
+        assert_eq!(name("न\u{200D}म"), "न·म");
+        assert_eq!(name("\u{200C}می"), "·می");
+        assert_eq!(name("a→\u{FE0E}b"), "a→·b");
+        assert_eq!(name("orders\u{1161}"), "orders·");
+        assert_eq!(name("🏴\u{E0067}\u{E007F}"), "🏴··");
+    }
+
+    #[test]
+    fn a_printed_text_shows_what_has_no_width() {
+        assert_eq!(printable("no table sa\u{200B}les\n"), "no table sa·les\n");
     }
 }

@@ -84,7 +84,7 @@ impl Chart {
         let name = |index: usize| {
             grid.columns
                 .get(index)
-                .map(|column| column.name.as_str())
+                .map(|column| format::name(&column.name))
                 .unwrap_or_default()
         };
         format!("{} by {}", name(self.value_column), name(self.label_column))

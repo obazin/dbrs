@@ -3,6 +3,7 @@
 //! statements that read them, with results of the shape read here.
 
 use super::query_output::{Cell, QueryOutput, ResultSet};
+use crate::format;
 
 /// A relation's schema and name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -12,9 +13,14 @@ pub struct RelationName {
 }
 
 impl RelationName {
-    /// `schema.name`, as a person reads it (unquoted).
+    /// `schema.name`, as a person reads it: unquoted, what does not show
+    /// marked.
     pub fn display(&self) -> String {
-        format!("{}.{}", self.schema, self.name)
+        format!(
+            "{}.{}",
+            format::name(&self.schema),
+            format::name(&self.name)
+        )
     }
 }
 
@@ -285,6 +291,12 @@ pub struct Index {
     pub name: String,
     pub unique: bool,
     pub definition: Option<String>,
+}
+
+impl Index {
+    pub fn kind(&self) -> &'static str {
+        if self.unique { "unique index" } else { "index" }
+    }
 }
 
 /// What runs when a table's rows change.

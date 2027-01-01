@@ -61,7 +61,10 @@ fn identity(application: &Application, width: usize) -> Line<'static> {
     let mut spans = vec![
         Span::styled(name, theme::badge(colour)),
         Span::raw("  "),
-        Span::styled(format::truncate(&file_name, width / 4), theme::bold()),
+        Span::styled(
+            format::truncate(&format::name(&file_name), width / 4),
+            theme::bold(),
+        ),
     ];
     let source = application.source_name();
     if !source.is_empty() && width >= WIDTH_WITH_SOURCE {
@@ -240,6 +243,7 @@ fn tab_hints(tab: Tab) -> Hints {
         Tab::Structure => &[
             ("jk", "columns"),
             ("⏎", "referenced table"),
+            ("K", "all in full"),
             ("y", "copy definition"),
             ("[ ]", "tabs"),
             ("?", "help"),

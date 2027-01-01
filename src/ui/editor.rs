@@ -15,7 +15,7 @@ use crate::theme;
 
 pub fn render(frame: &mut Frame, area: Rect, application: &mut Application) {
     let focused = application.focus == Focus::Editor;
-    let block = titled_panel(application, focused);
+    let block = titled_panel(application, focused, usize::from(area.width));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -71,14 +71,15 @@ pub fn render(frame: &mut Frame, area: Rect, application: &mut Application) {
 
 /// The panel, titled with what the statement reads, and with the key that runs
 /// it once it was edited.
-fn titled_panel(application: &Application, focused: bool) -> Block<'static> {
-    let source = application.source_name();
+fn titled_panel(application: &Application, focused: bool, width: usize) -> Block<'static> {
     let mut title = numbered_title(Focus::Editor, "SQL", focused);
     let state = match (application.editor.is_edited(), application.editor.mode) {
         (false, _) => "",
         (true, EditorMode::Normal) => " edited: ⏎ runs it ",
         (true, EditorMode::Insert) => " edited: F5 runs it ",
     };
+    let taken = Line::from(title.clone()).width() + format::width(state);
+    let source = format::truncate(&application.source_name(), width.saturating_sub(taken + 5));
     if !source.is_empty() {
         title.push(Span::styled(format!("· {source} "), theme::muted()));
     }

@@ -78,10 +78,6 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// A light SQL highlighter: keywords, string literals and numbers.
-pub fn highlight_sql(sql: &str) -> Vec<Line<'static>> {
-    sql.lines().map(highlight_line).collect()
-}
-
 pub fn highlight_line(line: &str) -> Line<'static> {
     let mut spans = Vec::new();
     let mut characters = line.char_indices().peekable();

@@ -112,7 +112,7 @@ fn schema_heading(schema: &str) -> Line<'static> {
     Line::from(vec![
         Span::styled(" ▾ ", theme::faint()),
         Span::styled(
-            schema.to_string(),
+            format::name(schema),
             theme::muted().add_modifier(Modifier::BOLD),
         ),
     ])
@@ -140,7 +140,7 @@ fn relation_line(
         .unwrap_or_default();
     let prefix_width = 5;
     let name_room = width.saturating_sub(prefix_width + format::width(&count) + 2);
-    let name = format::truncate(&relation.name.name, name_room);
+    let name = format::truncate(&format::name(&relation.name.name), name_room);
     let padding =
         width.saturating_sub(prefix_width + format::width(&name) + format::width(&count) + 1);
 

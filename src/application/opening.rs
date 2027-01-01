@@ -77,7 +77,12 @@ impl Application {
             .iter()
             .enumerate()
             .filter(|(_, relation)| {
-                needle.is_empty() || relation.name.display().to_lowercase().contains(&needle)
+                let name = &relation.name;
+                // As it is stored, and as it shows.
+                let texts = [format!("{}.{}", name.schema, name.name), name.display()];
+                texts
+                    .iter()
+                    .any(|text| text.to_lowercase().contains(&needle))
             })
             .map(|(index, _)| index)
             .collect();

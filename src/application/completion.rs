@@ -214,7 +214,7 @@ impl Application {
         if slot == Slot::Estimates {
             return;
         }
-        let first_line = message.lines().next().unwrap_or_default().to_string();
+        let first_line = format::readable(message.lines().next().unwrap_or_default());
         match slot {
             Slot::Details => self.details = Loadable::Failed(message),
             Slot::Count => self.results.count = Loadable::Failed(message),

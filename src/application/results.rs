@@ -272,7 +272,7 @@ impl Application {
         let selected = self.results.shown_grid().and_then(Grid::selected_cell);
         if let Some((column, cell)) = selected {
             self.popup = Some(Popup::Row {
-                title: column.name.clone(),
+                title: format::name(&column.name),
                 fields: vec![Field::of(column, cell)],
                 scroll: 0,
             });
@@ -301,11 +301,12 @@ impl Application {
                 name,
                 data_type: None,
                 value,
+                definition: false,
                 null: false,
             })
             .collect();
         self.popup = Some(Popup::Row {
-            title: step.name.clone(),
+            title: format::name(&step.name),
             fields,
             scroll: 0,
         });

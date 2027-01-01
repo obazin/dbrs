@@ -69,14 +69,13 @@ impl Motion {
 
     /// Where the motion leads in a text scrolled by lines. The interface
     /// brings it back to the last line there is.
-    pub(super) fn in_scroll(self, scroll: u16) -> u16 {
-        let line = match self {
-            Motion::Rows(delta) => usize::from(scroll).saturating_add_signed(delta),
+    pub(super) fn in_scroll(self, scroll: usize) -> usize {
+        match self {
+            Motion::Rows(delta) => scroll.saturating_add_signed(delta),
             Motion::ToRow(row) => row,
-            Motion::LastRow => usize::from(u16::MAX),
-            _ => usize::from(scroll),
-        };
-        u16::try_from(line).unwrap_or(u16::MAX)
+            Motion::LastRow => usize::MAX,
+            _ => scroll,
+        }
     }
 }
 
@@ -103,6 +102,6 @@ mod tests {
         assert_eq!(Motion::Rows(isize::MAX).in_list(3, 10), 9);
         assert_eq!(Motion::Rows(isize::MIN).in_list(3, 10), 0);
         assert_eq!(Motion::ToRow(4).in_list(0, 0), 0);
-        assert_eq!(Motion::LastRow.in_scroll(3), u16::MAX);
+        assert_eq!(Motion::LastRow.in_scroll(3), usize::MAX);
     }
 }

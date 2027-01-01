@@ -933,3 +933,25 @@ fn a_result_without_room_for_a_row_does_not_pass_for_an_empty_one() {
     assert_shows(&mut application, &["take more than", "256 MiB"]);
     assert!(!screen(&mut application).contains("returned no rows"));
 }
+
+/// A column's comment shows, cut when it must be, at any width.
+#[test]
+fn a_column_s_comment_shows_at_any_width() {
+    let fixture = fixture();
+    fixture.write_duckdb(
+        "CREATE TABLE noted(name_of_a_column_that_is_rather_long STRUCT(alpha INTEGER, beta VARCHAR), b INTEGER); \
+         COMMENT ON COLUMN noted.b IS 'worth a look at least'",
+    );
+    let mut application = open_relation(&fixture, "noted");
+    application.set_tab(Tab::Structure);
+    settle(&mut application);
+    for width in 60..=150 {
+        let screen = screen_of(&mut application, width, 30);
+        let whole = screen.contains("worth a look at least");
+        // The row of `b`, whose other texts are short.
+        let cut = screen
+            .lines()
+            .any(|line| line.contains(" b ") && line.contains(" yes ") && line.contains('…'));
+        assert!(whole || cut, "{width}:\n{screen}");
+    }
+}

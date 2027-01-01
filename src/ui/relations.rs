@@ -32,8 +32,12 @@ pub fn render(frame: &mut Frame, area: Rect, application: &Application) {
     } else {
         "references ◀ this table ◀ referenced by"
     };
+    let room = usize::from(area.width).saturating_sub(format::width(note) + 3);
     let title = Line::from(vec![
-        Span::styled(format!(" {}  ", relation.name.display()), theme::bold()),
+        Span::styled(
+            format!(" {}  ", format::truncate(&relation.name.display(), room)),
+            theme::bold(),
+        ),
         Span::styled(note, theme::muted()),
     ]);
     frame.render_widget(Paragraph::new(title), title_area);
@@ -107,7 +111,7 @@ fn render_side(
             .iter()
             .zip(&key.referenced_columns)
             .map(|(column, referenced)| {
-                let pair = format!(" {column} → {referenced}");
+                let pair = format!(" {} → {}", format::name(column), format::name(referenced));
                 let room = usize::from(area.width.saturating_sub(BORDERS));
                 Line::styled(format::truncate(&pair, room), theme::muted())
             })
@@ -135,7 +139,7 @@ fn render_center(frame: &mut Frame, area: Rect, application: &Application) -> Re
                 } else {
                     " "
                 };
-                let name = format::truncate(&column.name, room.saturating_sub(3));
+                let name = format::truncate(&format::name(&column.name), room.saturating_sub(3));
                 Line::from(vec![
                     Span::styled(format!(" {mark} "), Style::new().fg(theme::ACCENT)),
                     Span::raw(name),
