@@ -1,7 +1,6 @@
 # Every process dbrs starts is a database's CLI, started by `core::cli` with
-# the arguments its engine gives (`-readonly -safe -no-init -json` for duckdb,
-# `-readonly -safe -init /dev/null …` for sqlite3):
-# that is what keeps the opened file unchanged (`.claude/rules/read-only.md`). A
+# the arguments its engine gives (`-readonly` and a lock for duckdb,
+# `-readonly -safe` for sqlite3): that is what keeps the opened file unchanged (`.claude/rules/read-only.md`). A
 # `Command` built anywhere else would run without those flags. The test fixtures
 # that write their databases carry an `expect`.
 disallowed-methods = [

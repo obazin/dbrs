@@ -20,7 +20,7 @@ clap = { version = "4.6.10", features = ["derive", "env", "wrap_help"] }
 crossterm = { version = "0.29.0", features = ["osc52"] }
 ratatui = "0.30.2"
 ratatui-textarea = "0.9.5"
-serde = "1.0.229"
+serde = "1.0.230"
 # `preserve_order`: a nested STRUCT keeps its field order. `arbitrary_precision`:
 # a BIGINT past 2^53 keeps every digit the CLI printed.
 serde_json = { version = "1.0.157", features = ["preserve_order", "arbitrary_precision"] }
