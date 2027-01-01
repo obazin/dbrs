@@ -100,26 +100,29 @@ fn facts(application: &Application) -> Vec<String> {
 }
 
 /// The right side: the keys typed so far, a spinner while a query runs, or
-/// else the last message, cut to `width`.
+/// else the last message. What follows the keys is cut, so that all of it takes
+/// `width` and the space that ends the line.
 fn message(application: &Application, width: usize) -> Line<'static> {
     let mut spans = Vec::new();
+    let mut room = width;
     let pending = application.pending.text();
     if !pending.is_empty() {
-        spans.push(Span::styled(format!("{pending}  "), theme::key()));
+        let pending = Span::styled(format!("{pending}  "), theme::key());
+        room = room.saturating_sub(pending.width());
+        spans.push(pending);
     }
     if application.any_running() && !application.has_warning() {
-        spans.push(Span::styled(
-            spinner(application),
-            Style::new().fg(theme::ACCENT),
-        ));
-        spans.push(Span::styled(" working ", theme::muted()));
+        let spinner = Span::styled(spinner(application), Style::new().fg(theme::ACCENT));
+        let label = format::truncate(" working", room.saturating_sub(spinner.width()));
+        spans.push(spinner);
+        spans.push(Span::styled(format!("{label} "), theme::muted()));
     } else if let Some(status) = &application.status {
         let style = match status.kind {
             StatusKind::Information => theme::muted(),
             StatusKind::Warning => theme::key(),
             StatusKind::Error => theme::error(),
         };
-        let text = format::truncate(&status.text, width);
+        let text = format::truncate(&status.text, room);
         spans.push(Span::styled(format!("{text} "), style));
     }
     Line::from(spans)

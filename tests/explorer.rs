@@ -92,6 +92,41 @@ fn a_long_message_never_covers_the_read_only_badge() {
     assert_shows(&mut application, &["explore.duckdb › main.products"]);
 }
 
+/// The status line whole, at every width up to a wide one, with the keys typed
+/// so far beside the badge.
+fn assert_badge_and_keys_show(application: &mut Application, keys: &str) {
+    for width in 60..=140 {
+        let screen = screen_of(application, width, 16);
+        let status_line = screen.lines().rev().nth(1).unwrap();
+        for text in [" READ-ONLY ", keys] {
+            assert!(status_line.contains(text), "{width}: {status_line}");
+        }
+    }
+}
+
+#[test]
+fn a_typed_count_never_covers_the_read_only_badge() {
+    let fixture = fixture();
+    let mut application = open_relation(&fixture, "products");
+    control(&mut application, 'c');
+    type_text(&mut application, "12");
+    let narrow = screen_of(&mut application, 60, 16);
+    assert!(narrow.contains(" READ-ONLY  12  nothing is"), "{narrow}");
+    assert_badge_and_keys_show(&mut application, " 12  ");
+}
+
+#[test]
+fn a_typed_count_never_covers_the_read_only_badge_while_a_query_runs() {
+    let fixture = fixture();
+    let mut application = open_relation(&fixture, "products");
+    type_text(&mut application, "g3");
+    // No tick follows: the query is running for as long as the test draws.
+    press(&mut application, KeyCode::F(5));
+    type_text(&mut application, "999999d999999");
+    assert!(application.any_running());
+    assert_badge_and_keys_show(&mut application, " 999999d999999  ");
+}
+
 #[test]
 fn the_sql_panel_names_the_key_that_runs_it_in_each_mode() {
     let fixture = fixture();
