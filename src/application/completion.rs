@@ -34,7 +34,7 @@ impl Application {
             Slot::Details => self.apply_details(&output),
             Slot::Rows => self.apply_rows(output, elapsed),
             Slot::Count => self.apply_count(&output),
-            Slot::Summary => self.apply_summary(&output, elapsed),
+            Slot::Summary => self.apply_summary(output, elapsed),
             Slot::Plan => self.apply_plan(&output, elapsed),
             Slot::References => self.apply_references(&output),
             Slot::Estimates => self.apply_estimates(&output),
@@ -174,8 +174,9 @@ impl Application {
         grid
     }
 
-    fn apply_summary(&mut self, output: &QueryOutput, elapsed: Duration) {
-        let grid = output.last().map(Grid::from_result_set).unwrap_or_default();
+    fn apply_summary(&mut self, output: QueryOutput, elapsed: Duration) {
+        let set = output.result_sets.into_iter().last();
+        let grid = set.map(Grid::from_result_set).unwrap_or_default();
         self.summary = Loadable::Ready(grid);
         self.inform(format!("summarized · {}", format::duration(elapsed)));
     }

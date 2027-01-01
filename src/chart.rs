@@ -5,6 +5,9 @@ use crate::core::query_output::Cell;
 use crate::format;
 use crate::grid::Grid;
 
+/// The widest label beside a bar.
+pub const WIDEST_LABEL: usize = 28;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ChartKind {
     #[default]
@@ -72,7 +75,7 @@ impl Chart {
                 let value: f64 = value.parse().ok()?;
                 let label = row
                     .get(self.label_column)
-                    .map(format::cell_line)
+                    .map(|cell| format::cell_start(cell, WIDEST_LABEL))
                     .unwrap_or_default();
                 value.is_finite().then_some((label, value))
             })

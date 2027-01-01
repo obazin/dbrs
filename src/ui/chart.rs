@@ -10,13 +10,10 @@ use ratatui::widgets::{Axis, Chart as LineChart, Dataset, GraphType, Paragraph};
 use super::results::render_unread;
 use super::{render_centered, render_waiting};
 use crate::application::Application;
-use crate::chart::ChartKind;
+use crate::chart::{ChartKind, WIDEST_LABEL};
 use crate::core::runner::Slot;
 use crate::format;
 use crate::theme;
-
-/// The widest label beside a bar.
-const WIDEST_LABEL: usize = 28;
 
 /// Draws the chart; gives a line saying how many of the rows it has.
 pub fn render(frame: &mut Frame, area: Rect, application: &Application) -> Option<Line<'static>> {

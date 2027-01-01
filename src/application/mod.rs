@@ -42,7 +42,7 @@ pub use follow::{ReferenceEntry, ReferenceList, RelationsCursor, Side};
 pub use history::{History, HistoryEntry, Outcome};
 pub use keys::Pending;
 pub use panels::{DrawnSizes, Focus, Panels, Tab};
-pub use popup::{ChartForm, Field, Popup};
+pub use popup::{ChartForm, Field, FieldLines, Popup};
 pub use results::ResultsView;
 
 use opening::Place;

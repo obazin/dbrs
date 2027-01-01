@@ -18,6 +18,62 @@ pub fn cell_line(cell: &Cell) -> String {
     }
 }
 
+/// [`cell_line`] cut to `limit` columns as [`truncate`] does, read no further
+/// than it takes: a value can hold millions of characters.
+pub fn cell_start(cell: &Cell, limit: usize) -> String {
+    let (start, whole) = line_start(cell, limit);
+    cut_start(&start, whole, limit)
+}
+
+/// The columns [`cell_line`] takes, up to `limit`.
+pub fn cell_width(cell: &Cell, limit: usize) -> usize {
+    width(&line_start(cell, limit).0).min(limit)
+}
+
+/// The start of [`cell_line`], with what `limit` columns show of it, and
+/// whether that is all of it.
+fn line_start(cell: &Cell, limit: usize) -> (String, bool) {
+    // Most characters take a column. Past as many that take none, the text is
+    // cut where it is.
+    let most = limit * 8 + 64;
+    match cell {
+        Cell::Text(text) | Cell::Number(text) => {
+            let (start, whole) = start_of(text, most);
+            (marked(start), whole)
+        }
+        Cell::Nested(json) => {
+            // Spaces between the tokens are left out, as long as they are few.
+            let (json, whole) = start_of(json, most * 8);
+            let compact = json_text::compact(json);
+            let (start, fits) = start_of(&compact, most);
+            (marked(start), whole && fits)
+        }
+        other => (cell_line(other), true),
+    }
+}
+
+/// The first `most` characters of `text`, and whether they are all of it.
+fn start_of(text: &str, most: usize) -> (&str, bool) {
+    match text.char_indices().nth(most) {
+        Some((end, _)) => (&text[..end], false),
+        None => (text, true),
+    }
+}
+
+/// The `start` of a text on `limit` columns, with the sign that it is cut
+/// unless that is the `whole` text and has room.
+fn cut_start(start: &str, whole: bool, limit: usize) -> String {
+    let used = width(start);
+    if whole || used > limit {
+        truncate(start, limit)
+    } else if used < limit {
+        format!("{start}…")
+    } else {
+        // A column more than there is room for, so that the sign takes one.
+        truncate(&format!("{start} "), limit)
+    }
+}
+
 /// A cell on one line, to copy: only what would break the line, or steer a
 /// terminal, is marked.
 pub fn cell_copied(cell: &Cell) -> String {
@@ -449,6 +505,46 @@ pub fn truncate(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_start_of_a_cell_is_its_line_cut() {
+        let long = "abc déf データ👨\u{200D}👩\u{200D}👧 \u{200B}x\n\t".repeat(200);
+        let json = format!(
+            "{{\"a b\": [1, 2, \"x  y\"], \"c\": \"{}\"}}",
+            "é ".repeat(900)
+        );
+        let cells = [
+            Cell::Null,
+            Cell::Boolean(true),
+            Cell::Number("-12.5".into()),
+            Cell::Number("123456789".repeat(100)),
+            Cell::Text(String::new()),
+            Cell::Text("short".into()),
+            Cell::Text("🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}!".into()),
+            Cell::Text(long),
+            Cell::Nested("[1, 2,\n 3]".into()),
+            Cell::Nested(json),
+        ];
+        for cell in &cells {
+            for limit in [0, 1, 2, 5, 10, 39, 40, 41, 200] {
+                let expected = truncate(&cell_line(cell), limit);
+                assert_eq!(cell_start(cell, limit), expected, "{limit}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_start_that_takes_no_room_is_cut_where_it_is() {
+        let marks = Cell::Text(format!("e{}", "\u{301}".repeat(1_000_000)));
+        let start = cell_start(&marks, 10);
+        assert!(
+            start.ends_with('…') && start.len() < 1000,
+            "{}",
+            start.len()
+        );
+        let spaces = Cell::Nested(format!("[{}1]", " ".repeat(1_000_000)));
+        assert_eq!(cell_start(&spaces, 10), "[…");
+    }
 
     #[test]
     fn a_text_of_json_is_indented_unless_it_would_change() {

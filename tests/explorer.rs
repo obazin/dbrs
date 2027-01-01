@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::time::{Duration, Instant};
+
 use dbrs::application::{Application, EditorMode, Focus, Loadable, Outcome, Popup, Tab};
 use ratatui::crossterm::event::KeyCode;
 use support::explorer::*;
@@ -1092,4 +1094,64 @@ fn a_summary_the_file_could_make_up_is_refused() {
         panic!("{:?}", application.summary);
     };
     assert!(message.contains("its own MAX"), "{message}");
+}
+
+/// Thirty rows on screen of a megabyte each, and a search lit: a frame reads
+/// what it shows of a value, and each value once for the search.
+#[test]
+fn long_values_do_not_slow_the_rows_down() {
+    let fixture = fixture();
+    fixture.write_duckdb(
+        "CREATE TABLE long AS SELECT range AS id, repeat('abcdefghi ', 100000) || 'End' AS body \
+         FROM range(30)",
+    );
+    let mut application = open_relation(&fixture, "long");
+    press(&mut application, KeyCode::Char('4'));
+    let started = Instant::now();
+    for _ in 0..20 {
+        assert_shows(
+            &mut application,
+            &["abcdefghi abcdefghi abcdefghi abcdefghi…"],
+        );
+    }
+    press(&mut application, KeyCode::Char('/'));
+    type_text(&mut application, "end");
+    press(&mut application, KeyCode::Enter);
+    for _ in 0..20 {
+        screen(&mut application);
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        started.elapsed()
+    );
+    let grid = application.results.grid.as_ref().unwrap();
+    assert_eq!((grid.selected_row, grid.selected_column), (0, 1));
+}
+
+/// A value of three megabytes in full is laid out once for a width.
+#[test]
+fn a_long_value_scrolls_without_being_laid_out_again() {
+    let fixture = fixture();
+    fixture.write_duckdb(
+        "CREATE TABLE long AS SELECT repeat('abcdefghi ', 300000) || 'the end' AS body",
+    );
+    let mut application = open_relation(&fixture, "long");
+    press(&mut application, KeyCode::Char('4'));
+    press(&mut application, KeyCode::Char('K'));
+    let started = Instant::now();
+    for _ in 0..40 {
+        press(&mut application, KeyCode::Char('j'));
+        screen(&mut application);
+    }
+    press(&mut application, KeyCode::Char('G'));
+    assert_shows(&mut application, &["the end"]);
+    screen_of(&mut application, 80, 30);
+    press(&mut application, KeyCode::Char('G'));
+    assert!(screen_of(&mut application, 80, 30).contains("the end"));
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        started.elapsed()
+    );
 }

@@ -35,6 +35,16 @@ impl Field {
     }
 }
 
+/// The lines the values of a popup's fields take at a width: laying out a long
+/// one takes longer than a frame.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FieldLines {
+    pub width: usize,
+    pub lines: Vec<String>,
+    /// Where the lines of each field start.
+    pub starts: Vec<usize>,
+}
+
 /// The form of the Chart tab: the type, the labels, then the values.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChartForm {
@@ -85,6 +95,8 @@ pub enum Popup {
         title: String,
         fields: Vec<Field>,
         scroll: usize,
+        /// Kept by the interface from one frame to the next.
+        lines: FieldLines,
     },
     Filters(FilterBuilder),
     References(ReferenceList),
@@ -135,6 +147,7 @@ impl Application {
             title: format!("Structure · {}", relation.name.display()),
             fields,
             scroll: 0,
+            lines: FieldLines::default(),
         });
     }
 

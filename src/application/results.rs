@@ -4,7 +4,7 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use super::keys::{Pending, Prefix};
-use super::{Application, Field, FilterBuilder, Loadable, Popup, Tab};
+use super::{Application, Field, FieldLines, FilterBuilder, Loadable, Popup, Tab};
 use crate::core::sql::browse::{Browse, Condition, Source};
 use crate::format;
 use crate::grid::Grid;
@@ -265,6 +265,7 @@ impl Application {
             title: format!("Row {number} · {source}"),
             fields,
             scroll: 0,
+            lines: FieldLines::default(),
         });
     }
 
@@ -275,6 +276,7 @@ impl Application {
                 title: format::name(&column.name),
                 fields: vec![Field::of(column, cell)],
                 scroll: 0,
+                lines: FieldLines::default(),
             });
         }
     }
@@ -309,6 +311,7 @@ impl Application {
             title: format::name(&step.name),
             fields,
             scroll: 0,
+            lines: FieldLines::default(),
         });
     }
 }

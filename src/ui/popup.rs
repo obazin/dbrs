@@ -1,6 +1,8 @@
 //! The popups: which one shows, the help, and a row or a value in full. Those
 //! to choose in are in [`super::forms`].
 
+use std::ops::Range;
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -8,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
 use super::{forms, help, panel};
-use crate::application::{Application, Field, Popup};
+use crate::application::{Application, Field, FieldLines, Popup};
 use crate::format;
 use crate::theme;
 
@@ -18,13 +20,17 @@ pub fn render(frame: &mut Frame, application: &mut Application) {
     match &mut application.popup {
         None => {}
         Some(Popup::Help { scroll }) => {
-            render_text(frame, "Keys", help::lines(), HELP_WIDTH, scroll);
+            let lines = help::lines();
+            render_text(frame, "Keys", lines.len(), HELP_WIDTH, scroll, |shown| {
+                lines[shown].to_vec()
+            });
         }
         Some(Popup::Row {
             title,
             fields,
             scroll,
-        }) => render_row(frame, title, fields, scroll),
+            lines,
+        }) => render_row(frame, title, fields, scroll, lines),
         Some(Popup::Filters(builder)) => forms::render_filters(frame, builder),
         Some(Popup::References(list)) => forms::render_references(frame, list),
         Some(Popup::Chart(form)) => forms::render_chart_form(frame, form),
@@ -43,17 +49,18 @@ pub(super) fn centered(area: Rect, width: u16, height: u16) -> Rect {
     )
 }
 
-/// Lines in a box as tall as they need, up to four fifths of the screen; past
-/// that they scroll, and `scroll` is brought back to the last line.
+/// `length` lines in a box as tall as they need, up to four fifths of the
+/// screen; past that they scroll, and `scroll` is brought back to the last line.
+/// `lines` gives those that show.
 fn render_text(
     frame: &mut Frame,
     title: &str,
-    lines: Vec<Line<'static>>,
+    length: usize,
     width: u16,
     scroll: &mut usize,
+    lines: impl FnOnce(Range<usize>) -> Vec<Line<'static>>,
 ) {
     let screen = frame.area();
-    let length = lines.len();
     let height = u16::try_from(length)
         .unwrap_or(u16::MAX)
         .saturating_add(2)
@@ -75,19 +82,28 @@ fn render_text(
         let position = format!(" {first}–{last} of {} ", count(length));
         block = block.title_bottom(Line::styled(position, theme::muted()).right_aligned());
     }
-    let lines: Vec<Line> = lines.into_iter().skip(*scroll).take(shown).collect();
+    let lines = lines(*scroll..(*scroll + shown).min(length));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-fn render_row(frame: &mut Frame, title: &str, fields: &[Field], scroll: &mut usize) {
+fn render_row(
+    frame: &mut Frame,
+    title: &str,
+    fields: &[Field],
+    scroll: &mut usize,
+    lines: &mut FieldLines,
+) {
     let screen = frame.area();
     let width = (screen.width * 4 / 5).min(screen.width.saturating_sub(4));
     let layout = FieldLayout::new(fields, width.saturating_sub(2) as usize);
-    let lines: Vec<Line> = fields
-        .iter()
-        .flat_map(|field| layout.lines(field))
-        .collect();
-    render_text(frame, title, lines, width, scroll);
+    if lines.width != layout.value_width {
+        *lines = layout.lay_out(fields);
+    }
+    render_text(frame, title, lines.lines.len(), width, scroll, |shown| {
+        shown
+            .map(|position| layout.line(fields, lines, position))
+            .collect()
+    });
 }
 
 /// The row popup's columns: name, type (when the fields have one), then the
@@ -131,33 +147,44 @@ impl FieldLayout {
         2 + self.name_width + 2 + type_columns
     }
 
-    /// One field: its name and type on the first line, its value wrapped
-    /// under itself.
-    fn lines(&self, field: &Field) -> Vec<Line<'static>> {
-        let value_style = if field.null {
+    /// The values of `fields`, wrapped.
+    fn lay_out(&self, fields: &[Field]) -> FieldLines {
+        let mut laid_out = FieldLines {
+            width: self.value_width,
+            ..FieldLines::default()
+        };
+        for field in fields {
+            laid_out.starts.push(laid_out.lines.len());
+            let value = if field.definition {
+                format::definition(&field.value)
+            } else {
+                format::readable(&field.value)
+            };
+            let lines = value
+                .split('\n')
+                .flat_map(|text_line| format::wrap(text_line, self.value_width, &mut 0));
+            laid_out.lines.extend(lines);
+        }
+        laid_out
+    }
+
+    /// The line at `position` among those of all the fields: a field has its
+    /// name and type on its first, and its value under itself.
+    fn line(&self, fields: &[Field], lines: &FieldLines, position: usize) -> Line<'static> {
+        let index = lines.starts.partition_point(|start| *start <= position) - 1;
+        let field = &fields[index];
+        let mut spans = if lines.starts[index] == position {
+            self.label(field)
+        } else {
+            vec![Span::raw(" ".repeat(self.indent()))]
+        };
+        let style = if field.null {
             theme::null()
         } else {
             Style::new()
         };
-        let value = if field.definition {
-            format::definition(&field.value)
-        } else {
-            format::readable(&field.value)
-        };
-        value
-            .split('\n')
-            .flat_map(|text_line| format::wrap(text_line, self.value_width, &mut 0))
-            .enumerate()
-            .map(|(position, value_line)| {
-                let mut spans = if position == 0 {
-                    self.label(field)
-                } else {
-                    vec![Span::raw(" ".repeat(self.indent()))]
-                };
-                spans.push(Span::styled(value_line, value_style));
-                Line::from(spans)
-            })
-            .collect()
+        spans.push(Span::styled(lines.lines[position].clone(), style));
+        Line::from(spans)
     }
 
     /// The field's name, and its type when the fields have one.
@@ -206,7 +233,11 @@ mod tests {
         };
         let fields = [field];
         let layout = FieldLayout::new(&fields, 60);
-        let lines = layout.lines(&fields[0]);
-        assert!(lines.iter().all(|line| line.width() <= 60), "{lines:?}");
+        let lines = layout.lay_out(&fields);
+        assert!(lines.lines.len() > 1);
+        for position in 0..lines.lines.len() {
+            let line = layout.line(&fields, &lines, position);
+            assert!(line.width() <= 60, "{line:?}");
+        }
     }
 }

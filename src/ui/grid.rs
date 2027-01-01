@@ -14,7 +14,7 @@ use super::render_centered;
 use crate::core::query_output::Cell;
 use crate::core::sql::browse::{Sort, SortDirection};
 use crate::format;
-use crate::grid::{COLUMN_SPACING, Grid, GridColumn, cell_matches};
+use crate::grid::{COLUMN_SPACING, Grid, GridColumn};
 use crate::theme;
 
 pub struct GridOptions<'a> {
@@ -55,6 +55,7 @@ pub fn render(
         .collect();
     let rows = grid.visible_rows(body_height);
 
+    grid.light(options.needle, rows.clone(), &columns);
     let body: Vec<Row> = rows
         .clone()
         .map(|row_index| body_row(grid, row_index, &columns, options))
@@ -131,7 +132,7 @@ fn body_row(
                 .get(*column_index)
                 .unwrap_or(&Cell::Null);
             let selected = selected_row && *column_index == grid.selected_column && options.focused;
-            let found = cell_matches(cell, options.needle);
+            let found = grid.is_lit(row_index, *column_index);
             body_cell(cell, &grid.columns[*column_index], selected, found)
         })
         .collect();
@@ -221,7 +222,7 @@ fn header_cell(
 }
 
 fn body_cell(cell: &Cell, column: &GridColumn, selected: bool, found: bool) -> TableCell<'static> {
-    let text = format::truncate(&format::cell_line(cell), column.shown_width());
+    let text = format::cell_start(cell, column.shown_width());
     let style = match cell {
         Cell::Null => theme::null(),
         Cell::Number(_) => Style::new().fg(theme::NUMBER),

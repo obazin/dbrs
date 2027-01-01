@@ -5,12 +5,14 @@
 //! header and the rows, capped so one long text does not push every other
 //! column off screen; the full value is one keystroke away (the row popup).
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use crate::core::catalog::RelationDetails;
 use crate::core::query_output::{Cell, ResultSet};
 use crate::format;
+use crate::json_text;
 
 /// No column is wider than this; a wider value is cut with `…`.
 pub const MAXIMUM_COLUMN_WIDTH: usize = 40;
@@ -57,6 +59,15 @@ pub struct Grid {
     pub column_offset: usize,
     /// The first row on screen.
     pub row_offset: usize,
+    lit: LitCells,
+}
+
+/// Which of the cells that were on screen have the text searched for, so that
+/// each is read once for it.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct LitCells {
+    needle: String,
+    cells: HashMap<(usize, usize), bool>,
 }
 
 impl Grid {
@@ -84,8 +95,8 @@ impl Grid {
         grid
     }
 
-    pub fn from_result_set(result_set: &ResultSet) -> Grid {
-        Grid::new(result_set.columns.clone(), result_set.rows.clone())
+    pub fn from_result_set(result_set: ResultSet) -> Grid {
+        Grid::new(result_set.columns, result_set.rows)
     }
 
     /// Adds the rows of a further page.
@@ -138,7 +149,7 @@ impl Grid {
         let last_row = self.rows.len().min(first_row.max(MEASURED_ROWS));
         for row in self.rows.get(first_row..last_row).unwrap_or_default() {
             for (column, cell) in self.columns.iter_mut().zip(row) {
-                let cell_width = format::width(&format::cell_line(cell)).min(MAXIMUM_COLUMN_WIDTH);
+                let cell_width = format::cell_width(cell, MAXIMUM_COLUMN_WIDTH);
                 column.width = column.width.max(cell_width);
             }
         }
@@ -306,6 +317,32 @@ impl Grid {
         found.is_some()
     }
 
+    /// Looks for `needle`, in lower case, in the cells of `rows` and `columns`.
+    pub fn light(&mut self, needle: &str, rows: Range<usize>, columns: &[usize]) {
+        if self.lit.needle != needle {
+            self.lit = LitCells {
+                needle: needle.to_string(),
+                cells: HashMap::new(),
+            };
+        }
+        if needle.is_empty() {
+            return;
+        }
+        for row in rows {
+            for column in columns {
+                if let Some(cell) = self.rows[row].get(*column) {
+                    let lit = self.lit.cells.entry((row, *column));
+                    lit.or_insert_with(|| cell_matches(cell, needle));
+                }
+            }
+        }
+    }
+
+    /// Whether [`Grid::light`] found its text in the cell.
+    pub fn is_lit(&self, row: usize, column: usize) -> bool {
+        self.lit.cells.get(&(row, column)) == Some(&true)
+    }
+
     /// The columns that fit in `available` terminal columns, scrolled so the
     /// selected one is among them. The hidden ones between them count for
     /// nothing, and are not to be drawn.
@@ -361,10 +398,39 @@ impl Grid {
 }
 
 /// Whether the text of `cell` has `needle`, given in lower case.
-pub fn cell_matches(cell: &Cell, needle: &str) -> bool {
+fn cell_matches(cell: &Cell, needle: &str) -> bool {
+    let text = match cell {
+        Cell::Text(text) | Cell::Number(text) => Cow::Borrowed(text.as_str()),
+        Cell::Nested(json) => Cow::Owned(json_text::compact(json)),
+        other => Cow::Owned(format::cell_line(other)),
+    };
+    if text.is_ascii() && needle.is_ascii() {
+        // No mark is ASCII, so what is found is in the text itself.
+        return holds_ascii(text.as_bytes(), needle.as_bytes());
+    }
     // As it shows, and as it is copied.
     let holds = |text: String| text.to_lowercase().contains(needle);
     !needle.is_empty() && (holds(format::cell_line(cell)) || holds(format::cell_copied(cell)))
+}
+
+/// Whether `text` has `needle`, which is in lower case, in any case.
+fn holds_ascii(text: &[u8], needle: &[u8]) -> bool {
+    let Some(first) = needle.first() else {
+        return false;
+    };
+    let starts = |byte: &u8| byte.to_ascii_lowercase() == *first;
+    // A block is passed over at once when no match can start in it.
+    const BLOCK: usize = 64;
+    text.chunks(BLOCK).enumerate().any(|(block, bytes)| {
+        bytes.iter().fold(false, |found, byte| found | starts(byte))
+            && bytes.iter().enumerate().any(|(position, byte)| {
+                let start = block * BLOCK + position;
+                starts(byte)
+                    && text
+                        .get(start..start + needle.len())
+                        .is_some_and(|part| part.eq_ignore_ascii_case(needle))
+            })
+    })
 }
 
 #[cfg(test)]
@@ -385,6 +451,56 @@ mod tests {
             column.width = *width;
         }
         grid
+    }
+
+    #[test]
+    fn a_column_is_as_wide_as_its_longest_value_up_to_a_limit() {
+        let width_of = |text: String| {
+            let grid = Grid::new(vec!["a".into()], vec![vec![Cell::Text(text)]]);
+            grid.columns[0].width
+        };
+        let family = "👨\u{200D}👩";
+        assert_eq!(width_of(family.repeat(5)), 10);
+        for long in [family.repeat(30), "デ".repeat(30), "x".repeat(41)] {
+            assert_eq!(width_of(long.clone()), MAXIMUM_COLUMN_WIDTH, "{long}");
+        }
+    }
+
+    #[test]
+    fn a_search_reads_ascii_as_it_reads_any_text() {
+        let text = format!("{}The End of it\n", "nothing here ".repeat(20));
+        for needle in [
+            "the end", "of it", "n", "it", "nothing", "here t", "ends", "↵", "it↵", "zq",
+        ] {
+            let slow = format::cell_line(&Cell::Text(text.clone())).to_lowercase();
+            let expected = slow.contains(needle);
+            assert_eq!(
+                cell_matches(&Cell::Text(text.clone()), needle),
+                expected,
+                "{needle}"
+            );
+        }
+        let json = Cell::Nested("{\"Word\": [1, 2, \"a  b\"]}".into());
+        for (needle, found) in [("\"word\":[1,2", true), ("a  b", true), ("1, 2", false)] {
+            assert_eq!(cell_matches(&json, needle), found, "{needle}");
+        }
+        assert!(!cell_matches(&Cell::Text(text), ""));
+    }
+
+    #[test]
+    fn a_new_search_forgets_what_the_last_one_lit() {
+        let rows = vec![
+            vec![Cell::Text("one".into())],
+            vec![Cell::Text("two".into())],
+        ];
+        let mut grid = Grid::new(vec!["word".into()], rows);
+        let lit = |grid: &Grid| [grid.is_lit(0, 0), grid.is_lit(1, 0)];
+        grid.light("one", 0..2, &[0]);
+        assert_eq!(lit(&grid), [true, false]);
+        grid.light("two", 0..2, &[0]);
+        assert_eq!(lit(&grid), [false, true]);
+        grid.light("", 0..2, &[0]);
+        assert_eq!(lit(&grid), [false, false]);
     }
 
     #[test]
