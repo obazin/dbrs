@@ -35,7 +35,7 @@ A run starts in about ten milliseconds, even on a file of several gigabytes.
 
 DuckDB lets several read-only processes share a file, but not a file another process holds open for writing: dbrs then stops at start with DuckDB's message, which names the process holding the lock.
 
-An encrypted file is recognised by its header, and dbrs asks for its password in the terminal before the interface opens, showing nothing of what is typed. The password is kept in memory while the file is open and reaches the CLI through its standard input: it is in no argument, no environment variable and no file. DuckDB takes a password from `ATTACH` only, which a locked run refuses, so such a file is opened another way, then locked the same:
+An encrypted file is recognised by its header, and dbrs asks for its password in the terminal before the interface opens, showing nothing of what is typed (up to 1,024 characters). The password is kept in memory while the file is open and reaches the CLI through its standard input: it is in no argument, no environment variable and no file. DuckDB takes a password from `ATTACH` only, which a locked run refuses, so such a file is opened another way, then locked the same:
 
 ```sh
 duckdb -bail -no-init -json :memory: -f /dev/stdin -cmd "$LOCK" -cmd .safe_mode -c <sql>
