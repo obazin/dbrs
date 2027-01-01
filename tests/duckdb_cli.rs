@@ -678,6 +678,30 @@ fn a_summary_calls_no_function_past_those_it_is_refused_for() {
     assert_eq!(summary(), before);
 }
 
+/// A column called `rowid` hides a row's place in its table.
+#[test]
+fn a_column_called_rowid_is_no_tie_break() {
+    let fixture = fixture();
+    fixture.write_duckdb(
+        "CREATE TABLE placed(\"RowId\" INTEGER, kind INTEGER, id INTEGER); \
+         INSERT INTO placed SELECT 1, range % 3, range FROM range(10)",
+    );
+    let startup = startup(&cli(&fixture));
+    for (name, tie_break) in [("placed", "COLUMNS(*)"), ("products", "rowid")] {
+        let mut relations = startup.catalog.relations.iter();
+        let relation = relations
+            .find(|relation| relation.name.name == name)
+            .unwrap();
+        let mut browse = Browse::relation(relation.name.clone());
+        browse.cycle_sort("kind");
+        let page = Duckdb.page_statement(&browse, relation, 5, 0);
+        assert!(
+            page.contains(&format!("NULLS LAST, {tie_break}\n")),
+            "{page}"
+        );
+    }
+}
+
 fn startup(cli: &DatabaseCli) -> Startup {
     let output = cli.run(&Duckdb.startup_statement(), usize::MAX).unwrap();
     Duckdb.read_startup(&output).unwrap()

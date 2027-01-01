@@ -11,13 +11,16 @@ use crate::core::sql::{qualified_name, quote_literal};
 /// What the explorer reads once, at start: the CLI's version, the database's
 /// name, and its catalog. The foreign keys are read with every column of
 /// `duckdb_constraints()`, so that a CLI too old to name the table a key
-/// references gives no foreign key rather than an error.
+/// references gives no foreign key rather than an error. A table with a column
+/// called `rowid` has no other name for the place of its rows.
 pub const STARTUP_STATEMENT: &str = "\
 SELECT system.main.version() AS version, system.main.current_database() AS database_name;
-SELECT schema_name, table_name AS relation_name, 'table' AS kind, estimated_size, column_count, sql, comment
+SELECT schema_name, table_name AS relation_name, 'table' AS kind, estimated_size, column_count, sql, comment,
+  CASE WHEN table_oid NOT IN (SELECT table_oid FROM system.main.duckdb_columns() WHERE system.main.lower(column_name) = 'rowid'
+    AND database_name = system.main.current_database()) THEN 'rowid' END AS row_identifier
 FROM system.main.duckdb_tables() WHERE database_name = system.main.current_database() AND NOT internal
 UNION ALL
-SELECT schema_name, view_name, 'view', NULL, column_count, sql, comment
+SELECT schema_name, view_name, 'view', NULL, column_count, sql, comment, NULL
 FROM system.main.duckdb_views() WHERE database_name = system.main.current_database() AND NOT internal
 ORDER BY schema_name, kind, relation_name;
 SELECT * FROM system.main.duckdb_constraints()

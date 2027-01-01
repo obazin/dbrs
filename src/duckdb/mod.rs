@@ -21,7 +21,7 @@ use std::path::Path;
 pub use catalog::SUMMARIZE_FUNCTIONS;
 pub use encryption::{is_duckdb_file, is_encrypted, is_wrong_password};
 
-use crate::core::catalog::{Relation, RelationDetails, RelationKind, RelationName, Startup};
+use crate::core::catalog::{Relation, RelationDetails, RelationName, Startup};
 use crate::core::engine::Engine;
 use crate::core::password::Password;
 use crate::core::plan::Plan;
@@ -110,7 +110,8 @@ impl Engine for Duckdb {
         RelationDetails::from_output(output, is_numeric_type)
     }
 
-    /// Ties go by a row's place in its table, or by all of a view's columns.
+    /// Ties go by a row's place in its table or, without a name for it, by
+    /// every column.
     fn page_statement(
         &self,
         browse: &Browse,
@@ -118,10 +119,7 @@ impl Engine for Duckdb {
         limit: usize,
         offset: usize,
     ) -> String {
-        let tie_break = match relation.kind {
-            RelationKind::Table => "rowid",
-            RelationKind::View => "COLUMNS(*)",
-        };
+        let tie_break = relation.row_identifier.as_deref().unwrap_or("COLUMNS(*)");
         browse.page_statement(FUNCTIONS, tie_break, limit, offset)
     }
 
@@ -214,6 +212,7 @@ fn is_numeric_type(data_type: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::catalog::RelationKind;
 
     #[test]
     fn numeric_types_include_parameterised_decimals() {
@@ -229,7 +228,8 @@ mod tests {
         let mut browse = Browse::relation(name.clone());
         browse.cycle_sort("status");
         let page = |kind| {
-            let relation = Relation::new(name.clone(), kind);
+            let mut relation = Relation::new(name.clone(), kind);
+            relation.row_identifier = (kind == RelationKind::Table).then(|| "rowid".to_string());
             Duckdb.page_statement(&browse, &relation, 10, 0)
         };
         let table = page(RelationKind::Table);
