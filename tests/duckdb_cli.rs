@@ -801,3 +801,39 @@ fn a_run_ends_when_its_flag_is_raised() {
     assert_eq!(result, Err(QueryError::Cancelled));
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+/// 1.5.0 does not know an option dbrs gives it, and 1.5.2 prints booleans as
+/// texts.
+#[test]
+fn a_duckdb_older_than_1_5_3_is_refused_before_it_is_given_the_file() {
+    let fixture = fixture();
+    fixture.cli().check_version().unwrap();
+    let check = |version: &str| {
+        // It fails on any other arguments: the file among them, or none that
+        // keep `~/.duckdbrc` from running.
+        let script = format!(
+            "#!/bin/sh\n[ \"$*\" = '-init /dev/null -version' ] || exit 1\necho '{version}'\n"
+        );
+        stand_in_cli(&fixture, &script).check_version()
+    };
+    for version in ["v0.10.3", "v1.4.4", "v1.5.0", "v1.5.2"] {
+        let message = check(&format!("{version} (Variegata) 8a5851971f"))
+            .unwrap_err()
+            .to_string();
+        for part in [&version[1..], "1.5.3", "--duckdb"] {
+            assert!(message.contains(part), "{version}: {message}");
+        }
+    }
+    for version in [
+        "v1.5.3 (Variegata) 14eca11bd9",
+        "v1.5.10",
+        "v1.6.0-dev1234 (Development Version) 0123456789",
+        "v2.0.0",
+    ] {
+        check(version).unwrap();
+    }
+    for printed in ["", "hello", "v1", "v1.x.3"] {
+        let message = check(printed).unwrap_err().to_string();
+        assert!(message.contains("does not say its version"), "{message}");
+    }
+}

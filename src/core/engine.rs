@@ -12,6 +12,7 @@ use super::plan::Plan;
 use super::query_output::{Cell, Notation, OutputParser, QueryOutput};
 use super::sql::browse::{Browse, EngineFunctions, Operator, count_statement};
 use super::sql::literal;
+use super::version::Version;
 
 pub trait Engine: Debug + Send + Sync {
     /// Its name, as a person writes it.
@@ -25,15 +26,25 @@ pub trait Engine: Debug + Send + Sync {
 
     // ── Running the CLI ─────────────────────────────────────────────────
 
-    /// The CLI's arguments to print its version and open no file; `None` from
-    /// an engine that takes any version.
-    fn version_arguments(&self) -> Option<Vec<OsString>> {
-        None
-    }
+    /// The CLI's arguments to print its version, open no file and run nothing
+    /// of the user's.
+    fn version_arguments(&self) -> Vec<OsString>;
+
+    /// The oldest version of the CLI that does what dbrs asks of it.
+    fn oldest_version(&self) -> Version;
 
     /// Why the CLI that `printed` its version must not be used.
-    fn check_version(&self, _printed: &str) -> Result<(), String> {
-        Ok(())
+    fn check_version(&self, printed: &str) -> Result<(), String> {
+        let (program, oldest) = (self.program(), self.oldest_version());
+        let found = match Version::read(printed) {
+            Some(version) if version >= oldest => return Ok(()),
+            Some(version) => format!("is version {version}"),
+            None => "does not say its version".to_string(),
+        };
+        Err(format!(
+            "the {program} CLI {found}, and dbrs needs {oldest} or later: install it, or name it with {}",
+            self.option()
+        ))
     }
 
     /// The CLI's arguments to run `sql` on `database` and print its rows as

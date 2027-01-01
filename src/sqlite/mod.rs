@@ -40,6 +40,7 @@ use crate::core::plan::Plan;
 use crate::core::query_output::{Cell, Notation, OutputParser, QueryOutput};
 use crate::core::sql::browse::{Browse, EngineFunctions, Operator};
 use crate::core::sql::literal;
+use crate::core::version::Version;
 
 /// What the first bytes of every SQLite file say.
 const FILE_HEADER: &[u8; 16] = b"SQLite format 3\0";
@@ -84,16 +85,10 @@ fn read_only_arguments(database: &Path) -> Vec<OsString> {
     arguments
 }
 
-/// The oldest sqlite3 dbrs runs, its major and minor numbers. Before 3.40.1,
+/// The oldest sqlite3 dbrs runs. Before 3.40.1,
 /// `-safe` lets `writefile()` write any file, the opened one included; up to
 /// 3.52, the CLI prints blobs, numbers, errors and measures in other ways.
-const OLDEST_VERSION: (u32, u32) = (3, 53);
-
-/// The major and minor numbers of `3.54.0 2026-04-09 …`.
-fn version_numbers(version: &str) -> Option<(u32, u32)> {
-    let mut numbers = version.split('.').map(str::parse);
-    Some((numbers.next()?.ok()?, numbers.next()?.ok()?))
-}
+const OLDEST_VERSION: Version = Version(3, 53, 0);
 
 /// The most columns SQLite sorts by, unless it is built for more.
 const MOST_SORTED_COLUMNS: u64 = 2000;
@@ -116,29 +111,14 @@ impl Engine for Sqlite {
         "--sqlite"
     }
 
-    fn version_arguments(&self) -> Option<Vec<OsString>> {
-        Some(
-            ["-batch", "-init", "/dev/null", "-version"]
-                .map(OsString::from)
-                .to_vec(),
-        )
+    fn version_arguments(&self) -> Vec<OsString> {
+        ["-batch", "-init", "/dev/null", "-version"]
+            .map(OsString::from)
+            .to_vec()
     }
 
-    fn check_version(&self, printed: &str) -> Result<(), String> {
-        let (major, minor) = OLDEST_VERSION;
-        let (program, option) = (self.program(), self.option());
-        let needed =
-            format!("dbrs needs {major}.{minor} or later: install it, or name it with {option}");
-        let version = printed.split_whitespace().next().unwrap_or_default();
-        match version_numbers(version) {
-            Some(numbers) if numbers >= OLDEST_VERSION => Ok(()),
-            Some(_) => Err(format!(
-                "the {program} CLI is version {version}, and {needed}"
-            )),
-            None => Err(format!(
-                "the {program} CLI does not say its version, and {needed}"
-            )),
-        }
+    fn oldest_version(&self) -> Version {
+        OLDEST_VERSION
     }
 
     fn arguments(&self, database: &Path, _password: Option<&Password>, sql: &str) -> Vec<OsString> {

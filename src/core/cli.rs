@@ -127,9 +127,7 @@ impl DatabaseCli {
     /// Refuses a CLI whose version the engine cannot rely on. It is asked for
     /// its version alone, before it is given the file.
     pub fn check_version(&self) -> Result<(), QueryError> {
-        let Some(arguments) = self.engine.version_arguments() else {
-            return Ok(());
-        };
+        let arguments = self.engine.version_arguments();
         let parser = OutputParser::text(self.engine.notation());
         let output = self.finish(self.start_with(arguments, parser)?)?;
         let printed = output

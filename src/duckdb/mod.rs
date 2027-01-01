@@ -27,12 +27,18 @@ use crate::core::password::Password;
 use crate::core::plan::Plan;
 use crate::core::query_output::{Cell, Notation, OutputParser, QueryOutput};
 use crate::core::sql::browse::{Browse, EngineFunctions, Operator, count_statement};
+use crate::core::version::Version;
 
 /// The engine of `.duckdb` files.
 #[derive(Debug)]
 pub struct Duckdb;
 
 const NOTATION: Notation = Notation::plain("duckdb");
+
+/// The oldest duckdb dbrs runs. Up to 1.5.0 it does not know `-no-init`; 1.5.0
+/// and 1.5.1 print `[{]` for a result without rows, and with 1.5.2 they print
+/// booleans as texts, by which every column would seem to take nulls.
+const OLDEST_VERSION: Version = Version(1, 5, 3);
 
 /// Called in `system`: a macro of the file could stand in for them otherwise.
 const FUNCTIONS: EngineFunctions = EngineFunctions {
@@ -51,6 +57,18 @@ impl Engine for Duckdb {
 
     fn option(&self) -> &'static str {
         "--duckdb"
+    }
+
+    /// Without `-init`, the CLI runs `~/.duckdbrc` first; not every version
+    /// knows `-no-init`.
+    fn version_arguments(&self) -> Vec<OsString> {
+        ["-init", "/dev/null", "-version"]
+            .map(OsString::from)
+            .to_vec()
+    }
+
+    fn oldest_version(&self) -> Version {
+        OLDEST_VERSION
     }
 
     fn arguments(&self, database: &Path, password: Option<&Password>, sql: &str) -> Vec<OsString> {

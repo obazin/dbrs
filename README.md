@@ -180,7 +180,7 @@ Wherever the file's names and values show, a mark (`·`) takes the place of a ch
 | `--row-limit <rows>` | 1000 | rows kept of the result of a query you write |
 | `--page-size <rows>` | 200 | rows of a table or view read at a time |
 
-The `duckdb` CLI must be 1.5.3 or later, and at least as recent as the DuckDB that wrote the file: 1.5.0 does not know an option dbrs gives it, and up to 1.5.2 it says that every column takes nulls. `sqlite3` must be 3.53 or later. dbrs checks the version of `sqlite3` before it opens the file, and stops on an older one: before 3.40.1, its safe mode lets a query write files, and up to 3.52 it prints some values in other ways.
+The `duckdb` CLI must be 1.5.3 or later, and at least as recent as the DuckDB that wrote the file: up to 1.5.0 it does not know an option dbrs gives it, and up to 1.5.2 it prints some results in ways dbrs misreads. `sqlite3` must be 3.53 or later: before 3.40.1, its safe mode lets a query write files, and up to 3.52 it prints some values in other ways. dbrs checks the version of the CLI before it gives it the file, and stops on an older one.
 
 ## Building
 
