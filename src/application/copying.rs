@@ -5,7 +5,7 @@ use super::Application;
 use crate::copy_format::{CopyFormat, tab_separated};
 use crate::core::query_output::Cell;
 use crate::core::sql::browse::Browse;
-use crate::core::sql::{qualified_name, quote_identifier};
+use crate::core::sql::{portable_name, quote_identifier};
 use crate::format;
 use crate::grid::Grid;
 
@@ -111,7 +111,7 @@ impl Application {
         let table = self
             .browse()
             .and_then(Browse::relation_name)
-            .map_or_else(|| quote_identifier("query"), qualified_name);
+            .map_or_else(|| quote_identifier("query"), portable_name);
         let text = copy_format.write(self.engine(), &table, &names, &rows);
         let count = format::counted(rows.len(), "row", "rows");
         self.copy(text, &format!("{count} as {}", copy_format.name()));

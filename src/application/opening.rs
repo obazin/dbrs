@@ -193,7 +193,7 @@ impl Application {
         if let Some(browse) = self.browse()
             && browse.relation_name().is_some()
         {
-            let statement = browse.count_statement();
+            let statement = self.engine().count_statement(std::slice::from_ref(browse));
             self.results.count = Loadable::Loading;
             self.runner.submit(Slot::Count, statement, 1);
         }

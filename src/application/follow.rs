@@ -9,7 +9,7 @@ use crate::core::catalog::{ForeignKey, RelationName};
 use crate::core::engine::Engine;
 use crate::core::query_output::Cell;
 use crate::core::runner::Slot;
-use crate::core::sql::browse::{Browse, Condition, Operator, counts_statement};
+use crate::core::sql::browse::{Browse, Condition, Operator};
 
 /// The rows that reference one row by one foreign key.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,8 +178,8 @@ impl Application {
             return;
         }
         let browses: Vec<Browse> = entries.iter().map(|entry| entry.browse.clone()).collect();
-        self.runner
-            .submit(Slot::References, counts_statement(&browses), usize::MAX);
+        let statement = self.engine().count_statement(&browses);
+        self.runner.submit(Slot::References, statement, usize::MAX);
         self.popup = Some(Popup::References(ReferenceList {
             title: format!("Rows that reference this one · {}", relation.display()),
             entries,

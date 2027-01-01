@@ -19,8 +19,18 @@ pub fn quote_literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
-/// `"schema"."name"`.
+/// The name of a relation in the opened file: `"schema"."name"`, after its
+/// database where it takes one.
 pub fn qualified_name(relation: &RelationName) -> String {
+    let name = portable_name(relation);
+    match &relation.database {
+        Some(database) => format!("{}.{name}", quote_identifier(database)),
+        None => name,
+    }
+}
+
+/// `"schema"."name"`, which names no database: for SQL to run on another file.
+pub fn portable_name(relation: &RelationName) -> String {
     format!(
         "{}.{}",
         quote_identifier(&relation.schema),
@@ -58,10 +68,7 @@ mod tests {
     use super::*;
 
     fn relation(schema: &str, name: &str) -> RelationName {
-        RelationName {
-            schema: schema.into(),
-            name: name.into(),
-        }
+        RelationName::new(schema, name)
     }
 
     #[test]
@@ -72,6 +79,15 @@ mod tests {
             qualified_name(&relation("main", "select")),
             "\"main\".\"select\""
         );
+    }
+
+    #[test]
+    fn a_database_is_named_where_a_relation_takes_one() {
+        let mut orders = relation("shop", "orders");
+        assert_eq!(qualified_name(&orders), "\"shop\".\"orders\"");
+        orders.database = Some("Shop".into());
+        assert_eq!(qualified_name(&orders), "\"Shop\".\"shop\".\"orders\"");
+        assert_eq!(portable_name(&orders), "\"shop\".\"orders\"");
     }
 
     #[test]

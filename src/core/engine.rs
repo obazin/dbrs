@@ -10,7 +10,7 @@ use super::catalog::{Catalog, Relation, RelationDetails, RelationName, RowEstima
 use super::password::Password;
 use super::plan::Plan;
 use super::query_output::{Cell, Notation, OutputParser, QueryOutput};
-use super::sql::browse::{Browse, Operator};
+use super::sql::browse::{Browse, EngineFunctions, Operator, count_statement};
 use super::sql::literal;
 
 pub trait Engine: Debug + Send + Sync {
@@ -97,6 +97,12 @@ pub trait Engine: Debug + Send + Sync {
         limit: usize,
         offset: usize,
     ) -> String;
+
+    /// How many rows each of `browses` has: a `position` in the list and its
+    /// `row_count` on each row.
+    fn count_statement(&self, browses: &[Browse]) -> String {
+        count_statement(browses, EngineFunctions::PLAIN)
+    }
 
     /// The statistics of each column of a relation, or why they cannot be
     /// asked for. `details` is its structure, once read.

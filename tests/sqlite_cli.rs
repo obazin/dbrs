@@ -20,10 +20,7 @@ fn startup(fixture: &Fixture) -> Startup {
 }
 
 fn main_name(name: &str) -> RelationName {
-    RelationName {
-        schema: "main".into(),
-        name: name.into(),
-    }
+    RelationName::new("main", name)
 }
 
 fn relation(fixture: &Fixture, name: &str) -> Relation {

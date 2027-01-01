@@ -38,7 +38,7 @@ use crate::core::engine::Engine;
 use crate::core::password::Password;
 use crate::core::plan::Plan;
 use crate::core::query_output::{Cell, Notation, OutputParser, QueryOutput};
-use crate::core::sql::browse::{Browse, Operator};
+use crate::core::sql::browse::{Browse, EngineFunctions, Operator};
 use crate::core::sql::literal;
 
 /// What the first bytes of every SQLite file say.
@@ -207,7 +207,7 @@ impl Engine for Sqlite {
             let columns: Vec<String> = columns.map(|column| column.to_string()).collect();
             columns.join(", ")
         });
-        let page = browse.page_statement(&tie_break, limit, offset);
+        let page = browse.page_statement(EngineFunctions::PLAIN, &tie_break, limit, offset);
         values::exact_page(page, &relation.columns)
     }
 

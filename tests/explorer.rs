@@ -955,3 +955,141 @@ fn a_column_s_comment_shows_at_any_width() {
         assert!(whole || cut, "{width}:\n{screen}");
     }
 }
+
+/// Schemas that have the name of a database: the file's (`explore`) and
+/// DuckDB's own.
+#[test]
+fn a_schema_named_like_a_database_is_browsed() {
+    let fixture = fixture();
+    for schema in ["Explore", "system", "temp"] {
+        fixture.write_duckdb(&format!(
+            "CREATE SCHEMA explore.\"{schema}\"; \
+             CREATE TABLE explore.\"{schema}\".kept(word VARCHAR); \
+             INSERT INTO explore.\"{schema}\".kept VALUES ('{schema} one'), ('{schema} two'), ('other')"
+        ));
+        let mut application = open(&fixture, 200);
+        press(&mut application, KeyCode::Char('/'));
+        type_text(&mut application, &format!("{schema}.kept"));
+        press(&mut application, KeyCode::Enter);
+        press(&mut application, KeyCode::Enter);
+        settle(&mut application);
+        let count = |application: &Application| application.results.count.ready().copied();
+        let rows = |application: &Application| {
+            let grid = application.results.grid.as_ref();
+            grid.map(|grid| grid.rows.len())
+        };
+        assert_eq!(rows(&application), Some(3), "{schema}");
+        assert_eq!(count(&application), Some(3), "{schema}");
+
+        // The statement of the SQL panel runs as it reads.
+        let shown = application.editor.text();
+        assert!(
+            shown.contains(&format!("\"explore\".\"{schema}\".\"kept\"")),
+            "{shown}"
+        );
+        let output = fixture.cli().run(&shown, usize::MAX).unwrap();
+        assert_eq!(output.last().unwrap().rows.len(), 3, "{shown}");
+
+        command(&mut application, "where word ILIKE '% o%'");
+        assert_eq!(rows(&application), Some(1), "{schema}");
+        assert_eq!(count(&application), Some(1), "{schema}");
+    }
+}
+
+/// A condition is the user's SQL: it reaches the macros and the tables of the
+/// file by their names alone.
+#[test]
+fn a_written_condition_reaches_what_the_file_holds() {
+    let fixture = fixture();
+    fixture.write_duckdb("CREATE MACRO twice(number) AS number * 2");
+    let mut application = open_relation(&fixture, "products");
+    command(
+        &mut application,
+        "where twice(id) <= 6 AND id IN (SELECT product_id FROM sales)",
+    );
+    let grid = application.results.grid.as_ref().expect("rows");
+    assert_eq!(grid.rows.len(), 3);
+    assert_eq!(application.results.count.ready().copied(), Some(3));
+}
+
+/// A relation named like one of DuckDB's own views, and a view that names its
+/// table alone.
+#[test]
+fn a_relation_is_never_taken_for_one_of_duckdb_s() {
+    let fixture = fixture();
+    fixture.write_duckdb(
+        "CREATE TABLE explore.main.duckdb_tables(mine INTEGER); \
+         INSERT INTO explore.main.duckdb_tables VALUES (5); \
+         CREATE TYPE mood AS ENUM ('sad', 'fine'); \
+         CREATE TABLE moods(mood mood); INSERT INTO moods VALUES ('fine'), ('sad'); \
+         CREATE VIEW felt AS SELECT * FROM moods WHERE mood > 'sad'::mood",
+    );
+    for (name, rows) in [("duckdb_tables", 1), ("moods", 2), ("felt", 1)] {
+        let application = open_relation(&fixture, name);
+        let grid = application.results.grid.as_ref().expect("rows");
+        assert_eq!(grid.rows.len(), rows, "{name}");
+        assert_eq!(grid.columns.len(), 1, "{name}");
+        assert_eq!(
+            application.results.count.ready().copied(),
+            Some(rows as u64),
+            "{name}"
+        );
+    }
+}
+
+/// What a table or a view of the file calls by its name alone is looked up as
+/// DuckDB would: a macro, a type, the current database.
+#[test]
+fn what_the_file_computes_shows_as_duckdb_computes_it() {
+    let fixture = fixture();
+    fixture.write_duckdb(
+        "CREATE MACRO net(x) AS x * 2; CREATE TYPE mood AS ENUM ('ok'); \
+         CREATE TABLE invoice(a INTEGER, b INTEGER GENERATED ALWAYS AS (net(a))); \
+         INSERT INTO invoice VALUES (21); \
+         CREATE TABLE felt(s VARCHAR, m mood GENERATED ALWAYS AS (s::mood)); \
+         INSERT INTO felt VALUES ('ok'); \
+         CREATE VIEW mine AS SELECT current_database() AS d FROM duckdb_tables() \
+         WHERE database_name = current_database() AND table_name = 'felt'",
+    );
+    for (name, shown) in [("invoice", "42"), ("felt", "ok"), ("mine", "explore")] {
+        let mut application = open_relation(&fixture, name);
+        press(&mut application, KeyCode::Char('4'));
+        press(&mut application, KeyCode::Char('s'));
+        settle(&mut application);
+        assert_eq!(row_count(&application), 1, "{name}");
+        assert_eq!(
+            application.results.count.ready().copied(),
+            Some(1),
+            "{name}"
+        );
+        let grid = application.results.grid.as_ref().unwrap();
+        let last = grid.rows[0].last().unwrap();
+        assert_eq!(dbrs::format::cell_line(last), shown, "{name}");
+    }
+}
+
+/// `SUMMARIZE` calls its functions by names alone, so it is not run on a file
+/// that has others of these names.
+#[test]
+fn a_summary_the_file_could_make_up_is_refused() {
+    let fixture = fixture();
+    let summarize = |fixture: &support::Fixture| {
+        let mut application = open_relation(fixture, "products");
+        type_text(&mut application, "]]");
+        press(&mut application, KeyCode::Enter);
+        settle(&mut application);
+        application
+    };
+    fixture.write_duckdb(
+        "CREATE MACRO net(x) AS x * 2; CREATE MACRO archive.max(x) AS 667; \
+         CREATE MACRO min(x) AS TABLE SELECT 666 AS z",
+    );
+    let application = summarize(&fixture);
+    assert!(application.summary.ready().is_some());
+    fixture.write_duckdb("CREATE MACRO \"MAX\"(x) AS 667");
+    let application = summarize(&fixture);
+    let Loadable::Failed(message) = &application.summary else {
+        panic!("{:?}", application.summary);
+    };
+    assert!(message.contains("its own MAX"), "{message}");
+}

@@ -18,6 +18,7 @@ pub mod statements;
 use std::ffi::OsString;
 use std::path::Path;
 
+pub use catalog::SUMMARIZE_FUNCTIONS;
 pub use encryption::{is_duckdb_file, is_encrypted, is_wrong_password};
 
 use crate::core::catalog::{Relation, RelationDetails, RelationKind, RelationName, Startup};
@@ -25,14 +26,19 @@ use crate::core::engine::Engine;
 use crate::core::password::Password;
 use crate::core::plan::Plan;
 use crate::core::query_output::{Cell, Notation, OutputParser, QueryOutput};
-use crate::core::sql::browse::{Browse, Operator};
-use crate::core::sql::qualified_name;
+use crate::core::sql::browse::{Browse, EngineFunctions, Operator, count_statement};
 
 /// The engine of `.duckdb` files.
 #[derive(Debug)]
 pub struct Duckdb;
 
 const NOTATION: Notation = Notation::plain("duckdb");
+
+/// Called in `system`: a macro of the file could stand in for them otherwise.
+const FUNCTIONS: EngineFunctions = EngineFunctions {
+    count: "system.main.count(*)",
+    like_in_any_case: Some("system.main.\"~~*\""),
+};
 
 impl Engine for Duckdb {
     fn name(&self) -> &'static str {
@@ -83,7 +89,17 @@ impl Engine for Duckdb {
     }
 
     fn read_startup(&self, output: &QueryOutput) -> Result<Startup, String> {
-        Startup::from_output(output)
+        let mut startup = Startup::from_output(output)?;
+        let databases = [startup.database_name.as_str(), "system", "temp"];
+        for name in startup.catalog.names_mut() {
+            if databases
+                .iter()
+                .any(|database| name.schema.eq_ignore_ascii_case(database))
+            {
+                name.database = Some(startup.database_name.clone());
+            }
+        }
+        Ok(startup)
     }
 
     fn details_statement(&self, relation: &RelationName) -> String {
@@ -106,7 +122,11 @@ impl Engine for Duckdb {
             RelationKind::Table => "rowid",
             RelationKind::View => "COLUMNS(*)",
         };
-        browse.page_statement(tie_break, limit, offset)
+        browse.page_statement(FUNCTIONS, tie_break, limit, offset)
+    }
+
+    fn count_statement(&self, browses: &[Browse]) -> String {
+        count_statement(browses, FUNCTIONS)
     }
 
     fn summary_statement(
@@ -114,7 +134,7 @@ impl Engine for Duckdb {
         relation: &RelationName,
         _details: Option<&RelationDetails>,
     ) -> Result<String, String> {
-        Ok(format!("SUMMARIZE {}", qualified_name(relation)))
+        Ok(catalog::summary_statement(relation))
     }
 
     fn summary_heading(&self) -> &'static str {
@@ -205,10 +225,7 @@ mod tests {
 
     #[test]
     fn ties_go_by_the_row_of_a_table_and_the_columns_of_a_view() {
-        let name = RelationName {
-            schema: "main".into(),
-            name: "orders".into(),
-        };
+        let name = RelationName::new("main", "orders");
         let mut browse = Browse::relation(name.clone());
         browse.cycle_sort("status");
         let page = |kind| {

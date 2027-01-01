@@ -93,10 +93,7 @@ mod tests {
 
     #[test]
     fn a_relation_without_columns_or_with_too_many_is_refused() {
-        let relation = RelationName {
-            schema: "main".into(),
-            name: "wide".into(),
-        };
+        let relation = RelationName::new("main", "wide");
         let column = Column {
             name: "it's \"a\"".into(),
             data_type: "TEXT".into(),

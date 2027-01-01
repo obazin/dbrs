@@ -6,7 +6,7 @@
 //! `system`: a macro of the file could stand in for them otherwise.
 
 use crate::core::catalog::RelationName;
-use crate::core::sql::quote_literal;
+use crate::core::sql::{qualified_name, quote_literal};
 
 /// What the explorer reads once, at start: the CLI's version, the database's
 /// name, and its catalog. The foreign keys are read with every column of
@@ -41,16 +41,45 @@ pub fn details_statement(relation: &RelationName) -> String {
     )
 }
 
+/// The functions `SUMMARIZE` calls, which it looks up in the file first: those
+/// of DuckDB 1.5.5. A test tells when the version it runs calls another.
+pub const SUMMARIZE_FUNCTIONS: [&str; 12] = [
+    "count",
+    "count_star",
+    "min",
+    "max",
+    "avg",
+    "stddev",
+    "approx_count_distinct",
+    "approx_quantile",
+    "list_value",
+    "-",
+    "*",
+    "/",
+];
+
+/// `SUMMARIZE`, after a statement that stops the run when a macro of the file
+/// would stand in for one of its functions.
+pub fn summary_statement(relation: &RelationName) -> String {
+    let functions = SUMMARIZE_FUNCTIONS.map(quote_literal).join(", ");
+    format!(
+        "SELECT system.main.error(system.main.concat('the file has its own ', function_name, \
+         ', which SUMMARIZE would call instead of DuckDB''s')) AS refusal\n\
+         FROM system.main.duckdb_functions()\n\
+         WHERE NOT internal AND schema_name = 'main' AND function_type = 'macro' AND system.main.lower(function_name) IN ({functions})\n\
+         LIMIT 1;\n\
+         SUMMARIZE {};",
+        qualified_name(relation)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_details_statement_quotes_the_names_as_literals() {
-        let statement = details_statement(&RelationName {
-            schema: "main".into(),
-            name: "it's".into(),
-        });
+        let statement = details_statement(&RelationName::new("main", "it's"));
         assert!(statement.contains("table_name = 'it''s'"));
         assert_eq!(statement.matches(';').count(), 3);
     }

@@ -27,6 +27,8 @@ duckdb -bail -readonly -no-init -json <file> -cmd "$LOCK" -cmd .safe_mode -c <sq
 - `-bail` stops a run that could not be locked.
 - `-no-init` skips `~/.duckdbrc`, which could change the output format.
 
+A DuckDB file can hold macros with the names of DuckDB's own functions. The counts and filters dbrs writes name DuckDB's function in full, so no macro of the file stands in for it, and a summary is refused where one would. SQL you write or explain calls the file's macros first, as it does in DuckDB's own shell, and so do the file's own views and generated columns.
+
 The disk being out of reach, a query that does not fit in the memory DuckDB allows itself, 80% of the machine's by default, fails instead of using temporary files.
 
 A run starts in about ten milliseconds, even on a file of several gigabytes.
@@ -78,7 +80,7 @@ Four numbered panels, then a status line (the mode, the file, what is open, how 
 - **4 Results**, with six tabs:
   - **Results**: the rows, with the filters and sorts above them. A table's rows are read 200 at a time as you scroll; a query of your own stops at `--row-limit` rows.
   - **Structure**: the columns with their type, nullability, default and comment; the constraints, indexes and triggers; the `CREATE` statement. What has no room is counted, and `K` opens all of it.
-  - **Summary**: the minimum, maximum, distinct values, nulls, average and quartiles of each column (DuckDB's `SUMMARIZE`), run on `⏎` because it reads every row.
+  - **Summary**: the minimum, maximum, distinct values, nulls, average and quartiles of each column (DuckDB's `SUMMARIZE`, refused on a file that has a macro with the name of a function it calls), run on `⏎` because it reads every row.
   - **Chart**: the loaded rows as bars or as a line.
   - **Explain**: the plan of the SQL panel's statement as a tree. `a` runs the statement and measures each step.
   - **Relations**: the current table between those it references and those that reference it.

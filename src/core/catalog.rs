@@ -5,14 +5,25 @@
 use super::query_output::{Cell, QueryOutput, ResultSet};
 use crate::format;
 
-/// A relation's schema and name.
+/// Where a relation is, and its name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RelationName {
+    /// Its database, when the schema has the name of one: SQL that names the
+    /// schema alone is then ambiguous.
+    pub database: Option<String>,
     pub schema: String,
     pub name: String,
 }
 
 impl RelationName {
+    pub fn new(schema: impl Into<String>, name: impl Into<String>) -> RelationName {
+        RelationName {
+            database: None,
+            schema: schema.into(),
+            name: name.into(),
+        }
+    }
+
     /// `schema.name`, as a person reads it: unquoted, what does not show
     /// marked.
     pub fn display(&self) -> String {
@@ -151,10 +162,10 @@ fn relations_from(result_set: &ResultSet) -> Result<Vec<Relation>, String> {
             };
             let number = |name: &str| result_set.cell(row, name).and_then(Cell::as_unsigned);
             Ok(Relation {
-                name: RelationName {
-                    schema: text("schema_name").unwrap_or_default(),
-                    name: text("relation_name").unwrap_or_default(),
-                },
+                name: RelationName::new(
+                    text("schema_name").unwrap_or_default(),
+                    text("relation_name").unwrap_or_default(),
+                ),
                 kind: if text("kind").as_deref() == Some("view") {
                     RelationKind::View
                 } else {
@@ -202,15 +213,9 @@ fn foreign_keys_from(result_set: &ResultSet) -> Result<Vec<ForeignKey>, String> 
         };
         if !columns.is_empty() && columns.len() == referenced_columns.len() {
             keys.push(ForeignKey {
-                relation: RelationName {
-                    schema: schema.clone(),
-                    name: table,
-                },
+                relation: RelationName::new(schema.clone(), table),
                 columns,
-                referenced: RelationName {
-                    schema,
-                    name: referenced,
-                },
+                referenced: RelationName::new(schema, referenced),
                 referenced_columns,
             });
         }
@@ -230,6 +235,13 @@ fn names(cell: Option<&Cell>) -> Result<Vec<Option<String>>, String> {
 }
 
 impl Catalog {
+    /// The names of the relations, and those of the foreign keys.
+    pub fn names_mut(&mut self) -> impl Iterator<Item = &mut RelationName> {
+        let relations = self.relations.iter_mut().map(|relation| &mut relation.name);
+        let keys = self.foreign_keys.iter_mut();
+        relations.chain(keys.flat_map(|key| [&mut key.relation, &mut key.referenced]))
+    }
+
     /// Where the relation called `name` is among the relations.
     pub fn position(&self, name: &RelationName) -> Option<usize> {
         self.relations

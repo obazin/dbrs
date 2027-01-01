@@ -13,8 +13,9 @@ use dbrs::core::cli::{DatabaseCli, QueryError};
 use dbrs::core::engine::Engine;
 use dbrs::core::query_output::Cell;
 use dbrs::core::runner::{Runner, Slot};
-use dbrs::core::sql::browse::{Browse, Condition, Operator, Sort, SortDirection};
-use dbrs::duckdb::Duckdb;
+use dbrs::core::sql::browse::{Browse, Condition, EngineFunctions, Operator, Sort, SortDirection};
+use dbrs::core::sql::quote_identifier;
+use dbrs::duckdb::{Duckdb, SUMMARIZE_FUNCTIONS};
 use support::fixture;
 
 fn cli(fixture: &support::Fixture) -> DatabaseCli {
@@ -22,10 +23,7 @@ fn cli(fixture: &support::Fixture) -> DatabaseCli {
 }
 
 fn products() -> RelationName {
-    RelationName {
-        schema: "main".into(),
-        name: "products".into(),
-    }
+    RelationName::new("main", "products")
 }
 
 #[test]
@@ -109,13 +107,10 @@ fn details_give_columns_constraints_and_indexes() {
 #[test]
 fn an_oddly_named_relation_reads_like_any_other() {
     let fixture = fixture();
-    let relation = RelationName {
-        schema: "archive".into(),
-        name: "odd \"name\"".into(),
-    };
+    let relation = RelationName::new("archive", "odd \"name\"");
     let output = cli(&fixture)
         .run(
-            &Browse::relation(relation).page_statement("rowid", 10, 0),
+            &Browse::relation(relation).page_statement(EngineFunctions::PLAIN, "rowid", 10, 0),
             usize::MAX,
         )
         .unwrap();
@@ -135,7 +130,10 @@ fn a_sorted_page_comes_in_order() {
     let mut browse = Browse::relation(products());
     browse.sorts.push(sort);
     let output = cli(&fixture)
-        .run(&browse.page_statement("rowid", 5, 0), usize::MAX)
+        .run(
+            &browse.page_statement(EngineFunctions::PLAIN, "rowid", 5, 0),
+            usize::MAX,
+        )
         .unwrap();
     let set = output.last().unwrap();
     let stocks: Vec<u64> = set
@@ -507,8 +505,11 @@ fn a_filtered_page_and_its_count_agree_on_awkward_values() {
     }
     let filtered = cli.run(&browse.statement(), usize::MAX).unwrap();
     assert_eq!(filtered.last().unwrap().rows, set.rows[..1]);
-    let counted = cli.run(&browse.count_statement(), usize::MAX).unwrap();
-    assert_eq!(counted.last().unwrap().rows[0][0].as_unsigned(), Some(1));
+    let counted = Duckdb.count_statement(&[browse]);
+    let counted = cli.run(&counted, usize::MAX).unwrap();
+    let counted = counted.last().unwrap();
+    let count = counted.cell(&counted.rows[0], "row_count").unwrap();
+    assert_eq!(count.as_unsigned(), Some(1));
 }
 
 #[test]
@@ -594,7 +595,92 @@ fn a_file_cannot_make_up_its_catalog() {
          CREATE MACRO duckdb_columns() AS TABLE SELECT 1 AS a; CREATE MACRO duckdb_indexes() AS TABLE SELECT 1 AS a; \
          CREATE MACRO duckdb_constraints() AS TABLE SELECT 1 AS a",
     );
+    fixture.write_duckdb(MADE_UP);
     assert_eq!(catalog_and_details(&fixture), before);
+}
+
+/// Nor what dbrs counts and filters.
+#[test]
+fn a_file_cannot_make_up_what_dbrs_says_of_its_rows() {
+    let fixture = fixture();
+    let before = count_and_filter(&fixture);
+    assert!(before.contains("Number(\"450\")"), "{before}");
+    fixture.write_duckdb(MADE_UP);
+    assert_eq!(count_and_filter(&fixture), before);
+}
+
+/// Macros that stand in for the functions behind a count, a filter and the
+/// catalog.
+const MADE_UP: &str = "\
+    CREATE MACRO count(x) AS 7; CREATE MACRO count_star() AS 7; CREATE MACRO lower(x) AS 'rowid'; \
+    CREATE MACRO \"~~*\"(a, b) AS true; CREATE MACRO \"first\"(x) AS 7; CREATE MACRO any_value(x) AS 7;";
+
+fn count_and_filter(fixture: &support::Fixture) -> String {
+    let cli = cli(fixture);
+    let startup = startup(&cli);
+    let mut relations = startup.catalog.relations.iter();
+    let relation = relations
+        .find(|relation| relation.name.name == "products")
+        .unwrap();
+    let whole = Browse::relation(relation.name.clone());
+    let mut filtered = whole.clone();
+    filtered.conditions.push(Condition::Comparison {
+        column: "name".into(),
+        operator: Operator::LikeInAnyCase,
+        value: Cell::Text("PRODUCT 44%".into()),
+    });
+    let mut written = filtered.clone();
+    written
+        .conditions
+        .push(Condition::Written("id > 440".into()));
+    [
+        Duckdb.count_statement(&[whole, filtered.clone(), written.clone()]),
+        Duckdb.page_statement(&filtered, relation, 20, 0),
+        Duckdb.page_statement(&written, relation, 20, 0),
+    ]
+    .iter()
+    .map(|statement| {
+        let output = cli.run(statement, usize::MAX).unwrap();
+        format!("{:?}\n", output.last().unwrap().rows)
+    })
+    .collect()
+}
+
+/// `SUMMARIZE` calls no other function than those that stop it when the file
+/// has its own: with a macro for each of the rest, it gives the same.
+#[test]
+fn a_summary_calls_no_function_past_those_it_is_refused_for() {
+    let fixture = fixture();
+    let statement = Duckdb.summary_statement(&products(), None).unwrap();
+    let summary = || {
+        let output = cli(&fixture).run(&statement, usize::MAX).unwrap();
+        format!("{:?}", output.last().unwrap().rows)
+    };
+    let before = summary();
+    let names = "SELECT DISTINCT function_name FROM duckdb_functions() \
+                 WHERE internal AND function_type IN ('scalar', 'aggregate', 'macro')";
+    let output = cli(&fixture).run(names, usize::MAX).unwrap();
+    let rows = &output.last().unwrap().rows;
+    let others: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row[0].as_text())
+        .filter(|name| !SUMMARIZE_FUNCTIONS.contains(name))
+        .collect();
+    assert!(others.len() > 500, "{}", others.len());
+    let macros: String = others
+        .iter()
+        .map(|name| {
+            let name = quote_identifier(name);
+            format!("CREATE MACRO {name}() AS 7, (a) AS 7, (a, b) AS 7, (a, b, c) AS 7;")
+        })
+        .collect();
+    fixture.write_duckdb(&macros);
+    assert_eq!(summary(), before);
+}
+
+fn startup(cli: &DatabaseCli) -> Startup {
+    let output = cli.run(&Duckdb.startup_statement(), usize::MAX).unwrap();
+    Duckdb.read_startup(&output).unwrap()
 }
 
 fn catalog_and_details(fixture: &support::Fixture) -> String {

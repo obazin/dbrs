@@ -318,13 +318,7 @@ mod tests {
     fn names_are_quoted_and_those_that_reach_files_are_not_counted() {
         let relation = |name: &str, columns: &[&str]| Relation {
             columns: columns.iter().map(ToString::to_string).collect(),
-            ..Relation::new(
-                RelationName {
-                    schema: "main".into(),
-                    name: name.into(),
-                },
-                RelationKind::Table,
-            )
+            ..Relation::new(RelationName::new("main", name), RelationKind::Table)
         };
         let catalog = Catalog {
             relations: vec![
@@ -339,10 +333,7 @@ mod tests {
         assert!(statement.contains("SELECT 1 AS position"));
         assert!(statement.contains("\"main\".\"a\"\"b\""));
         assert_eq!(estimates_statement(&Catalog::default()), None);
-        let details = details_statement(&RelationName {
-            schema: "main".into(),
-            name: "it's".into(),
-        });
+        let details = details_statement(&RelationName::new("main", "it's"));
         assert!(details.contains("temp.pragma_table_xinfo('it''s', 'main')"));
     }
 }

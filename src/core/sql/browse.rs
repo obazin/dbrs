@@ -60,6 +60,24 @@ impl Operator {
     }
 }
 
+/// How a statement calls the functions of its engine that the file could hold
+/// others of by the same name.
+#[derive(Debug, Clone, Copy)]
+pub struct EngineFunctions {
+    /// Counts rows.
+    pub count: &'static str,
+    /// What `ILIKE` calls, where it needs its full name.
+    pub like_in_any_case: Option<&'static str>,
+}
+
+impl EngineFunctions {
+    /// As a person writes them.
+    pub const PLAIN: EngineFunctions = EngineFunctions {
+        count: "count(*)",
+        like_in_any_case: None,
+    };
+}
+
 /// What a row must meet to show.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Condition {
@@ -108,8 +126,15 @@ impl Condition {
         })
     }
 
-    fn sql(&self) -> String {
+    fn sql(&self, functions: EngineFunctions) -> String {
         match self {
+            Condition::Comparison {
+                column,
+                operator: Operator::LikeInAnyCase,
+                value,
+            } if let Some(like) = functions.like_in_any_case => {
+                format!("{like}({}, {})", quote_identifier(column), literal(value))
+            }
             Condition::Comparison {
                 column,
                 operator,
@@ -204,34 +229,39 @@ impl Browse {
     pub fn statement(&self) -> String {
         match &self.source {
             Source::Query(text) if self.is_whole() => text.clone(),
-            _ => format!("{};", self.select("*")),
+            _ => format!("{};", self.select("*", EngineFunctions::PLAIN)),
         }
     }
 
     /// One page of the rows of a relation. Rows the sorts leave equal have to
     /// come in the same order for every page, or one could show twice and
     /// another never: `tie_break` is what they go by.
-    pub fn page_statement(&self, tie_break: &str, limit: usize, offset: usize) -> String {
-        let rows = self.select("*");
+    pub fn page_statement(
+        &self,
+        functions: EngineFunctions,
+        tie_break: &str,
+        limit: usize,
+        offset: usize,
+    ) -> String {
+        let rows = self.select("*", functions);
         let separator = if self.sorts.is_empty() { "" } else { ", " };
         let tie_break = if self.sorts.is_empty() { "" } else { tie_break };
         format!("{rows}{separator}{tie_break}\nLIMIT {limit} OFFSET {offset}")
     }
 
-    /// The exact number of rows, as `row_count`.
-    pub fn count_statement(&self) -> String {
-        format!("{};", self.count_select("count(*) AS row_count"))
-    }
-
-    fn count_select(&self, columns: &str) -> String {
+    fn count_select(&self, functions: EngineFunctions, position: usize) -> String {
         let unsorted = Browse {
             sorts: Vec::new(),
             ..self.clone()
         };
-        unsorted.select(columns)
+        let count = functions.count;
+        unsorted.select(
+            &format!("{position} AS position, {count} AS row_count"),
+            functions,
+        )
     }
 
-    fn select(&self, columns: &str) -> String {
+    fn select(&self, columns: &str, functions: EngineFunctions) -> String {
         let mut statement = match &self.source {
             Source::Relation(name) => format!("SELECT {columns}\nFROM {}", qualified_name(name)),
             Source::Query(text) => format!(
@@ -241,7 +271,7 @@ impl Browse {
         };
         for (position, condition) in self.conditions.iter().enumerate() {
             let link = if position == 0 { "\nWHERE" } else { "\n  AND" };
-            statement.push_str(&format!("{link} {}", condition.sql()));
+            statement.push_str(&format!("{link} {}", condition.sql(functions)));
         }
         for (position, sort) in self.sorts.iter().enumerate() {
             let link = if position == 0 { "\nORDER BY" } else { "," };
@@ -276,13 +306,11 @@ impl Browse {
 
 /// How many rows each of `browses` has, in one statement: a `position` in the
 /// list and its `row_count` on each row.
-pub fn counts_statement(browses: &[Browse]) -> String {
+pub fn count_statement(browses: &[Browse], functions: EngineFunctions) -> String {
     browses
         .iter()
         .enumerate()
-        .map(|(position, browse)| {
-            browse.count_select(&format!("{position} AS position, count(*) AS row_count"))
-        })
+        .map(|(position, browse)| browse.count_select(functions, position))
         .collect::<Vec<_>>()
         .join("\nUNION ALL\n")
 }
@@ -293,10 +321,7 @@ mod tests {
     use crate::duckdb::Duckdb;
 
     fn orders() -> Browse {
-        Browse::relation(RelationName {
-            schema: "main".into(),
-            name: "orders".into(),
-        })
+        Browse::relation(RelationName::new("main", "orders"))
     }
 
     fn equal(column: &str, value: Cell) -> Condition {
@@ -311,7 +336,7 @@ mod tests {
     fn a_page_is_the_statement_with_limit_and_offset() {
         assert_eq!(orders().statement(), "SELECT *\nFROM \"main\".\"orders\";");
         assert_eq!(
-            orders().page_statement("rowid", 200, 400),
+            orders().page_statement(EngineFunctions::PLAIN, "rowid", 200, 400),
             "SELECT *\nFROM \"main\".\"orders\"\nLIMIT 200 OFFSET 400"
         );
     }
@@ -320,7 +345,7 @@ mod tests {
     fn a_page_in_order_settles_the_ties() {
         let mut browse = orders();
         browse.cycle_sort("status");
-        let page = browse.page_statement("rowid", 10, 0);
+        let page = browse.page_statement(EngineFunctions::PLAIN, "rowid", 10, 0);
         assert!(page.contains("NULLS LAST, rowid\n"), "{page}");
     }
 
@@ -386,15 +411,11 @@ mod tests {
     fn a_count_leaves_the_order_out() {
         let mut browse = orders();
         browse.cycle_sort("id");
+        let count = |browses: &[Browse]| count_statement(browses, EngineFunctions::PLAIN);
         assert_eq!(
-            browse.count_statement(),
-            "SELECT count(*) AS row_count\nFROM \"main\".\"orders\";"
+            count(&[browse]),
+            "SELECT 0 AS position, count(*) AS row_count\nFROM \"main\".\"orders\""
         );
-        assert_eq!(
-            counts_statement(&[orders(), orders()])
-                .matches("UNION ALL")
-                .count(),
-            1
-        );
+        assert_eq!(count(&[orders(), orders()]).matches("UNION ALL").count(), 1);
     }
 }
